@@ -238,7 +238,7 @@ def test_secret_value_is_immutable() -> None:
     secret = SecretValue("immutable-demo-secret")
 
     with pytest.raises(AttributeError, match="immutable"):
-        setattr(secret, "_value", "changed-secret")
+        secret._value = "changed-secret"
 
     with pytest.raises(AttributeError, match="immutable"):
         delattr(secret, "_value")
