@@ -1,0 +1,79 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Lint, Type-check, Test, Import (Python 3.11)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Install locked dependencies
+        run: uv sync --frozen --extra dev
+
+      - name: Ruff lint check
+        run: uv run --no-sync ruff check src tests
+
+      - name: Ruff format check
+        run: uv run --no-sync ruff format --check src tests
+
+      - name: Type check (mypy)
+        run: uv run --no-sync mypy src tests
+
+      - name: Run pytest
+        run: uv run --no-sync pytest
+
+      - name: Validate wheel build and package imports in clean environment
+        run: |
+          TMPDIR_CHECK="$(mktemp -d)"
+          trap 'rm -rf "$TMPDIR_CHECK"' EXIT
+          uv build --out-dir "$TMPDIR_CHECK/dist"
+          python -m venv "$TMPDIR_CHECK/venv"
+          uv pip install --link-mode=copy --python "$TMPDIR_CHECK/venv/bin/python" "$TMPDIR_CHECK"/dist/*.whl
+          cd "$TMPDIR_CHECK"
+          "$TMPDIR_CHECK/venv/bin/python" -c '
+          import importlib, pathlib, fuzzy_journey
+          pkg_dir = pathlib.Path(fuzzy_journey.__file__).parent
+          assert (pkg_dir / "py.typed").is_file(), f"py.typed missing in {pkg_dir}"
+          for name in (
+              "fuzzy_journey",
+              "fuzzy_journey.config",
+              "fuzzy_journey.data",
+              "fuzzy_journey.features",
+              "fuzzy_journey.signals",
+              "fuzzy_journey.backtest",
+              "fuzzy_journey.evaluation",
+              "fuzzy_journey.human_review",
+              "fuzzy_journey.reporting",
+          ):
+              importlib.import_module(name)
+          print("All Phase 0 modules imported successfully from built wheel.")
+          '
