@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import hashlib
-from datetime import date
+import json
+from datetime import date, datetime, time, timedelta
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import httpx
 import pytest
@@ -18,6 +20,9 @@ from fuzzy_journey.data.ingestion import (
 )
 from fuzzy_journey.data.models import InstrumentRecord
 from fuzzy_journey.data.providers import UpstoxProvider
+from fuzzy_journey.data.validation import SESSION_CLASSIFICATION_VERSION
+
+IST = ZoneInfo("Asia/Kolkata")
 
 RELIANCE = InstrumentRecord(
     trading_symbol="RELIANCE",
@@ -32,6 +37,8 @@ RELIANCE = InstrumentRecord(
     exchange_token="2885",
     source="https://assets.upstox.com/market-quote/instruments/exchange/NSE.json.gz",
     downloaded_at="2026-12-31T14:00:00+00:00",
+    cas_eligible=True,
+    cas_eligible_status="eligible",
 )
 
 
@@ -81,6 +88,14 @@ def test_save_raw_bytes_and_manifest_contain_required_fields_and_no_secrets(
         "corporate_action_adjustment_status",
         "provenance",
         "raw_file_path",
+        "session_classification_version",
+        "session_schedule_ids",
+        "session_schedule_sources",
+        "cas_eligible_at_retrieval",
+        "cas_eligible_status",
+        "cas_eligible_as_of_date",
+        "historical_cas_eligibility_status",
+        "source_commit_sha",
     }
     assert set(data) == expected_keys
     assert data["corporate_action_adjustment_status"] == "unconfirmed"
@@ -118,3 +133,63 @@ def test_empty_historical_response_is_preserved_for_audit_but_fails_validation(
     assert result.validation_report.is_valid is False
     assert result.validation_report.coverage_status == "NO_DATA"
     assert any(issue.code == "NO_DATA" for issue in result.validation_report.issues)
+
+
+@pytest.mark.unit
+def test_manifest_persists_session_schedule_metadata_and_keeps_raw_bytes_unchanged(
+    tmp_path: Path,
+) -> None:
+    rows: list[list[object]] = []
+    for day, end_t in ((date(2026, 12, 4), time(15, 25)), (date(2026, 12, 7), time(15, 35))):
+        cur = datetime.combine(day, time(9, 15), tzinfo=IST)
+        stop = datetime.combine(day, end_t, tzinfo=IST)
+        while cur <= stop:
+            vol = (
+                0
+                if (day == date(2026, 12, 4) and cur.time() in {time(15, 15), time(15, 20)})
+                else 100
+            )
+            rows.append([cur.isoformat(), 100.0, 101.0, 99.0, 100.5, vol, 0])
+            cur += timedelta(minutes=5)
+    rows.reverse()  # Descending provider payload must stay verbatim on disk.
+    raw_body = json.dumps({"status": "success", "data": {"candles": rows}}).encode("utf-8")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=raw_body)
+
+    with UpstoxProvider(
+        access_token=SecretValue("dummy-only-token"),
+        transport=httpx.MockTransport(handler),
+    ) as provider:
+        result = fetch_and_persist_sample_history(
+            provider,
+            instrument_key=RELIANCE.instrument_key,
+            symbol=RELIANCE.trading_symbol,
+            interval="5m",
+            from_date=date(2026, 12, 4),
+            to_date=date(2026, 12, 7),
+            output_dir=tmp_path,
+            instruments=[RELIANCE],
+            source_commit_sha="deadbeef" * 5,
+        )
+
+    assert result.raw_path.read_bytes() == raw_body
+    manifest_json = json.loads(result.manifest_path.read_text(encoding="utf-8"))
+    assert manifest_json["session_classification_version"] == SESSION_CLASSIFICATION_VERSION
+    assert manifest_json["session_schedule_ids"] == [
+        "nse_eq_cas_pre_2026_12_07_v1",
+        "nse_eq_cas_from_2026_12_07_v1",
+    ]
+    assert len(manifest_json["session_schedule_sources"]) == 2
+    assert manifest_json["cas_eligible_at_retrieval"] is True
+    assert manifest_json["cas_eligible_status"] == "eligible"
+    assert manifest_json["cas_eligible_as_of_date"] == "2026-12-31"
+    assert manifest_json["historical_cas_eligibility_status"] == "NOT_ASSESSED"
+    assert manifest_json["source_commit_sha"] == "deadbeef" * 5
+    vr = result.validation_report
+    assert vr.received_order == "descending"
+    assert vr.sorted_for_validation is True
+    assert vr.continuous_session.total_records == 147  # 72 + 75
+    assert vr.closing_auction_session.total_records == 5  # 3 + 2
+    assert vr.unclassified_extended_session.total_records == 0
+    assert vr.coverage_status == "NOT_ASSESSED"

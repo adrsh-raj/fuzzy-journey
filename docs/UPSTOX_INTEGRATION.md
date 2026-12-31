@@ -6,6 +6,9 @@ Reference documentation:
 - Historical Candle Data V3: <https://upstox.com/developer/api-documentation/v3/get-historical-candle-data/>
 - Analytics Token (read-only, 1-year validity): <https://upstox.com/developer/api-documentation/analytics-token/>
 - BOD Instruments: <https://upstox.com/developer/api-documentation/instruments/>
+- Closing Auction Session (`cas_eligible` BOD field): <https://upstox.com/developer/api-documentation/announcements/closing-auction-session/>
+- Revised Market Timings (effective `2026-12-07`): <https://upstox.com/announcements/revised-timings/>
+- NSE Circular `NSE/CMTR/77355` (6-Nov-2026): <https://bigul.co/pdf/NSE%20CMTR77355.pdf>
 - API Usage Policy: <https://upstox.com/developer/api-documentation/api-usage-policy/>
 
 ### 1. Public BOD Instrument Master
@@ -16,7 +19,23 @@ Reference documentation:
 - Alternate hosts, HTTP, userinfo, explicit ports, query strings, and fragments are rejected in both `load_config()` and `UpstoxProvider.__init__()`.
 - **Format:** Gzip-compressed JSON array (preferred over CSV; 100 MiB decompression safety cap).
 - **Filter applied in Phase 1:** `segment == "NSE_EQ"`, `instrument_type == "EQ"`, `exchange == "NSE"`.
+- **Dynamic CAS eligibility:** Upstox publishes `cas_eligible` dynamically on the BOD JSON and explicitly recommends reading it rather than hardcoding a static symbol list. Phase 1 parses `cas_eligible` strictly as tri-state (`True`/`False` when JSON boolean, `None` when absent/null/malformed, accompanied by `cas_eligible_status`). In the `2026-12-31` `NSE.json.gz` snapshot (`2,845` NSE EQ rows), `225` rows set `cas_eligible: true` and `2,620` omitted the field (never coerced to `false`).
 - **Primary identity:** `instrument_key` matching `NSE_EQ|<ISIN>` AND verified present in the filtered master (prefix alone is insufficient because debt/ETF rows also share `NSE_EQ|`). `exchange_token` is descriptive metadata only.
+
+### 1b. Closing Auction Session (CAS) Date-Effective Schedule
+
+Effective **`2026-12-07`** (NSE Circular `NSE/CMTR/77355`, Upstox revised-timings notice):
+
+- **Non-CAS NSE cash equities (`nse_eq_non_cas_v1`):** Continuous trading `09:15–15:30 IST` (`09:15..15:25` 5m bar-start slots).
+- **CAS-eligible equities through `2026-12-06` (`nse_eq_cas_pre_2026_12_07_v1`):** Continuous trading until `15:15 IST` (`09:15..15:10`, 72 bars); CAS `15:15–15:35 IST` (`15:15..15:30`, 4 bar-start slots).
+- **CAS-eligible equities effective `2026-12-07` (`nse_eq_cas_from_2026_12_07_v1`):** Continuous trading until `15:30 IST` (`09:15..15:25`, 75 bars); CAS `15:30–15:40 IST` (`15:30..15:35`, 2 bar-start slots).
+
+**Snapshot vs. historical caveat:** A current BOD `cas_eligible` snapshot proves eligibility only for its own `downloaded_at` date — **not** for past dates. Phase 1 marks historical eligibility `NOT_ASSESSED` unless confirmed by the caller for the evaluated date(s). Unknown/missing/malformed `cas_eligible` never enables `closing_auction` classification (`15:30+` remains rejected as `unclassified_extended`).
+
+**Observed sample note (no speculation):** In local `RELIANCE` and `INFY` `2026-12-01..2026-12-10` V3 responses (`608` bars each, newest-first):
+- On `2026-12-01..2026-12-04` (`75` bars/day ending at `15:25`, no `15:30` bar), `15:15` and `15:20` carried `volume=0` and flat OHLC matching `15:10` close, while `15:25` carried high volume and a price move.
+- On `2026-12-07..2026-12-10` (`77` bars/day ending at `15:35`), `15:15..15:25` traded actively, `15:30` carried `volume=0` and flat OHLC matching `15:25` close, and `15:35` carried high volume on Dec 7, 9, and 10 — **except on `2026-12-08`, when both `RELIANCE` and `INFY` carried `volume=0` and flat OHLC on both `15:30` and `15:35`**.
+- The cause of these zero-volume bars and the absence of `15:30` on Dec 1–4 are not documented by the API response metadata and remain **unconfirmed**.
 
 ### 2. Historical Candle Data V3
 

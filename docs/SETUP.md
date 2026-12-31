@@ -106,7 +106,7 @@ uv run --no-sync python scripts/fetch_sample_history.py \
 
 Direct `--instrument-key` is also supported, **but** is still validated against the official `NSE_EQ`/`EQ`/`NSE` instrument master (non-equity, unknown, and malformed keys are rejected).
 
-The command prints HTTP status, record counts, `coverage_status`, validation summary, `output_dir_source`, `token_source` (variable name only), SHA256 checksum, and file paths—never Authorization headers or tokens.
+The command prints HTTP status, total and per-session-class record counts (`continuous`, `closing_auction`, `unclassified_extended`), `cas_eligible` status, `historical_cas_eligibility_status`, `session_classification_version`, `session_schedule_ids`, `coverage_status`, `output_dir_source`, `token_source` (variable name only), `source_commit_sha`, SHA256 checksum, and file paths—never Authorization headers or tokens.
 
 ## 6. Troubleshooting
 

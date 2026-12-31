@@ -223,3 +223,51 @@ def test_load_watchlist_rejects_wrong_segment_and_duplicates(tmp_path: Path) -> 
     )
     with pytest.raises(WatchlistError, match="Duplicate symbol"):
         load_watchlist(dup)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("raw_field", "expected_value", "expected_status"),
+    [
+        ({"cas_eligible": True}, True, "eligible"),
+        ({"cas_eligible": False}, False, "not_eligible"),
+        ({}, None, "missing"),
+        ({"cas_eligible": None}, None, "missing"),
+        ({"cas_eligible": "true"}, None, "malformed"),
+        ({"cas_eligible": 1}, None, "malformed"),
+        ({"cas_eligible": 0}, None, "malformed"),
+        ({"cas_eligible": ["yes"]}, None, "malformed"),
+    ],
+)
+def test_parse_instrument_master_cas_eligible_tri_state(
+    raw_field: dict[str, object],
+    expected_value: bool | None,
+    expected_status: str,
+) -> None:
+    entry: dict[str, object] = {
+        "segment": "NSE_EQ",
+        "name": "TEST EQUITY LTD",
+        "exchange": "NSE",
+        "isin": "INE123A01012",
+        "instrument_type": "EQ",
+        "instrument_key": "NSE_EQ|INE123A01012",
+        "lot_size": 1,
+        "exchange_token": "42",
+        "tick_size": 5.0,
+        "trading_symbol": "TESTEQ",
+        **raw_field,
+    }
+    records, total = parse_instrument_master(
+        json.dumps([entry]).encode("utf-8"),
+        source_url="https://assets.upstox.com/market-quote/instruments/exchange/NSE.json.gz",
+        downloaded_at="2026-12-31T14:00:00+00:00",
+        is_gzipped=False,
+    )
+    assert total == 1
+    assert len(records) == 1
+    record = records[0]
+    assert record.cas_eligible is expected_value
+    assert record.cas_eligible_status == expected_status
+    serialized = record.to_dict()
+    assert serialized["cas_eligible"] is expected_value
+    assert serialized["cas_eligible_status"] == expected_status

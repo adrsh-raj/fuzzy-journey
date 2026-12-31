@@ -51,6 +51,7 @@ def _build_mock_instruments_gz() -> bytes:
             "exchange_token": "2885",
             "tick_size": 10.0,
             "trading_symbol": "RELIANCE",
+            "cas_eligible": False,
         },
         {
             "segment": "NSE_EQ",
@@ -63,6 +64,7 @@ def _build_mock_instruments_gz() -> bytes:
             "exchange_token": "1594",
             "tick_size": 10.0,
             "trading_symbol": "INFY",
+            "cas_eligible": True,
         },
     ]
     return gzip.compress(json.dumps(payload).encode("utf-8"))
@@ -110,6 +112,7 @@ def test_mocked_upstox_end_to_end_pipeline(tmp_path: Path) -> None:
             output_dir=tmp_path,
             calendar=ExchangeCalendar(calendar_complete=True),
             instruments=inst.instruments,
+            historical_cas_eligibility_confirmed=True,
         )
 
     assert sample.http_status == 200
@@ -118,6 +121,8 @@ def test_mocked_upstox_end_to_end_pipeline(tmp_path: Path) -> None:
     assert sample.validation_report.received_order == "descending"
     assert sample.validation_report.sorted_for_validation is True
     assert sample.validation_report.coverage_status == "COMPLETE"
+    assert sample.validation_report.continuous_session.total_records == 75
+    assert sample.validation_report.closing_auction_session.total_records == 0
     assert sample.validation_report.is_valid is True
     assert dummy_token.get_secret_value() not in sample.manifest_path.read_text(encoding="utf-8")
     assert dummy_token.get_secret_value() not in sample.validation_report_path.read_text(
@@ -209,6 +214,14 @@ def test_cli_autoloads_dotenv_respects_data_dir_and_handles_empty_response(
     assert payload["output_dir_source"] == "config_data_dir"
     assert payload["output_dir"] == str(configured_dir)
     assert payload["token_source"] == "UPSTOX_ANALYTICS_TOKEN"
+    assert payload["cas_eligible"] is False
+    assert payload["cas_eligible_status"] == "not_eligible"
+    assert payload["historical_cas_eligibility_status"] == "NOT_ASSESSED"
+    assert payload["session_classification_version"] == "1.0"
+    assert payload["session_schedule_ids"] == ["nse_eq_non_cas_v1"]
+    assert payload["continuous_records"] == 75
+    assert payload["closing_auction_records"] == 0
+    assert payload["unclassified_extended_records"] == 0
     assert Path(payload["manifest_path"]).is_file()
     assert Path(payload["raw_path"]).is_file()
 
@@ -322,6 +335,10 @@ def test_cli_instruments_only_fallback_and_malformed_dotenv_and_missing_token(
     out = json.loads(captured.out)
     assert out["output_dir_source"] == "fallback_default"
     assert out["resolved_count"] == 1
+    assert out["cas_eligible_counts"]["eligible"] == 1
+    assert out["cas_eligible_counts"]["not_eligible"] == 1
+    assert out["resolved"]["RELIANCE"]["cas_eligible"] is False
+    assert out["resolved"]["RELIANCE"]["cas_eligible_status"] == "not_eligible"
 
     # Missing .env with required config vars still stops safely with NOT_VERIFIED.
     def _run_subprocess(
