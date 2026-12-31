@@ -56,7 +56,15 @@ class SecretValue:
     __slots__ = ("_value",)
 
     def __init__(self, value: str) -> None:
-        self._value = value
+        object.__setattr__(self, "_value", value)
+
+    def __setattr__(self, name: str, value: object) -> None:
+        """Prevent reassignment after construction."""
+        raise AttributeError("SecretValue is immutable.")
+
+    def __delattr__(self, name: str) -> None:
+        """Prevent deletion of the wrapped secret."""
+        raise AttributeError("SecretValue is immutable.")
 
     def get_secret_value(self) -> str:
         """Return the raw secret string. Call only at the explicit boundary that needs it."""
