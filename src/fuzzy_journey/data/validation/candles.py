@@ -1,13 +1,20 @@
 """Auditable Phase 1 validation for 5-minute NSE cash-equity OHLCV candles.
 
-Never auto-fills missing bars and never silently discards corrupt records.
+Implements Option A Closing Auction Session (CAS) remediation:
+- Resolves a versioned, date-effective ``SessionSchedule`` per date from
+  ``fuzzy_journey.data.validation.schedules`` using tri-state ``cas_eligible``
+  metadata and historical effective dates.
+- Classifies every candle distinctly into ``continuous``, ``closing_auction``,
+  or ``unclassified_extended`` without merging auction rows into continuous
+  slots or modifying raw rows/bytes.
+- Computes independent validation statistics (counts, accepted/rejected,
+  zero-volume count, OHLC errors, duplicates, off-grid, time ranges, missing
+  intervals, coverage status) per session class.
 - Empty requested samples fail validation with ``NO_DATA``.
-- Regular-session violations reject rows by default unless explicitly covered
-  by ``ExchangeCalendar.special_sessions``.
-- Duplicate rows are excluded from ``accepted_records``.
-- Whole-day coverage checks use the requested ``[from_date, to_date]`` window
-  and report ``coverage_status="NOT_ASSESSED"`` whenever the provided exchange
-  calendar cannot prove which weekdays were trading sessions.
+- ``unclassified_extended`` rows (including ``15:30``/``15:35`` for non-CAS or
+  unknown-eligibility equities) are rejected with ``OUTSIDE_REGULAR_SESSION``.
+- Unconfirmed historical CAS eligibility or incomplete exchange calendars are
+  reported honestly as ``NOT_ASSESSED``.
 """
 
 from __future__ import annotations
@@ -21,10 +28,20 @@ from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 from fuzzy_journey.data.models import CandleRecord
+from fuzzy_journey.data.validation.schedules import (
+    SESSION_CLASS_CLOSING_AUCTION,
+    SESSION_CLASS_CONTINUOUS,
+    SESSION_CLASS_UNCLASSIFIED_EXTENDED,
+    SESSION_CLASSIFICATION_VERSION,
+    SessionSchedule,
+    classify_bar_time,
+    resolve_session_schedule,
+)
 
 DEFAULT_EXCHANGE_TIMEZONE = "Asia/Kolkata"
 DEFAULT_SESSION_START = time(9, 15)
-# Last 5-minute bar in the 09:15-15:30 IST regular session starts at 15:25.
+# Non-CAS regular continuous 09:15-15:30 IST session; last 5m bar starts at 15:25.
+# CAS-eligible equities use versioned date-effective schedules in schedules.py.
 DEFAULT_SESSION_END = time(15, 25)
 
 
@@ -59,8 +76,45 @@ class ValidationIssue:
 
 
 @dataclass(frozen=True)
+class SessionClassReport:
+    """Independent validation statistics for one classified session class."""
+
+    session_class: str
+    total_records: int
+    accepted_records: int
+    rejected_records: int
+    zero_volume_records: int
+    ohlc_error_count: int
+    duplicate_timestamps: tuple[str, ...]
+    off_grid_timestamps: tuple[str, ...]
+    first_timestamp: str | None
+    last_timestamp: str | None
+    observed_dates: tuple[str, ...]
+    expected_missing_intervals: tuple[str, ...]
+    coverage_status: str  # "NOT_APPLICABLE", "NO_DATA", "NOT_ASSESSED", "COMPLETE", "INCOMPLETE"
+
+    def to_dict(self) -> dict[str, object]:
+        """Serialize to a JSON-compatible dictionary."""
+        return {
+            "session_class": self.session_class,
+            "total_records": self.total_records,
+            "accepted_records": self.accepted_records,
+            "rejected_records": self.rejected_records,
+            "zero_volume_records": self.zero_volume_records,
+            "ohlc_error_count": self.ohlc_error_count,
+            "duplicate_timestamps": list(self.duplicate_timestamps),
+            "off_grid_timestamps": list(self.off_grid_timestamps),
+            "first_timestamp": self.first_timestamp,
+            "last_timestamp": self.last_timestamp,
+            "observed_dates": list(self.observed_dates),
+            "expected_missing_intervals": list(self.expected_missing_intervals),
+            "coverage_status": self.coverage_status,
+        }
+
+
+@dataclass(frozen=True)
 class ValidationReport:
-    """Auditable validation summary for a batch of fetched candles."""
+    """Auditable validation summary with independent continuous and CAS statistics."""
 
     is_valid: bool
     total_records: int
@@ -79,6 +133,17 @@ class ValidationReport:
     outside_session_timestamps: tuple[str, ...]
     expected_missing_intervals: tuple[str, ...]
     issues: tuple[ValidationIssue, ...]
+    session_classification_version: str
+    session_schedule_ids: tuple[str, ...]
+    session_schedule_sources: tuple[str, ...]
+    cas_eligible: bool | None
+    cas_eligible_status: str
+    cas_eligible_as_of_date: str | None
+    historical_cas_eligibility_status: str
+    continuous_session: SessionClassReport
+    closing_auction_session: SessionClassReport
+    unclassified_extended_session: SessionClassReport
+    closing_auction_missing_intervals: tuple[str, ...]
 
     def to_dict(self) -> dict[str, object]:
         """Serialize to a JSON-compatible dictionary."""
@@ -99,6 +164,17 @@ class ValidationReport:
             "off_grid_timestamps": list(self.off_grid_timestamps),
             "outside_session_timestamps": list(self.outside_session_timestamps),
             "expected_missing_intervals": list(self.expected_missing_intervals),
+            "closing_auction_missing_intervals": list(self.closing_auction_missing_intervals),
+            "session_classification_version": self.session_classification_version,
+            "session_schedule_ids": list(self.session_schedule_ids),
+            "session_schedule_sources": list(self.session_schedule_sources),
+            "cas_eligible": self.cas_eligible,
+            "cas_eligible_status": self.cas_eligible_status,
+            "cas_eligible_as_of_date": self.cas_eligible_as_of_date,
+            "historical_cas_eligibility_status": self.historical_cas_eligibility_status,
+            "continuous_session": self.continuous_session.to_dict(),
+            "closing_auction_session": self.closing_auction_session.to_dict(),
+            "unclassified_extended_session": self.unclassified_extended_session.to_dict(),
             "issues": [issue.to_dict() for issue in self.issues],
         }
 
@@ -148,21 +224,120 @@ def _date_range(start: date, end: date) -> list[date]:
     return days
 
 
+def _empty_class_report(session_class: str, *, coverage_status: str) -> SessionClassReport:
+    return SessionClassReport(
+        session_class=session_class,
+        total_records=0,
+        accepted_records=0,
+        rejected_records=0,
+        zero_volume_records=0,
+        ohlc_error_count=0,
+        duplicate_timestamps=(),
+        off_grid_timestamps=(),
+        first_timestamp=None,
+        last_timestamp=None,
+        observed_dates=(),
+        expected_missing_intervals=(),
+        coverage_status=coverage_status,
+    )
+
+
+def _default_cas_status(cas_eligible: bool | None) -> str:
+    if cas_eligible is True:
+        return "eligible"
+    if cas_eligible is False:
+        return "not_eligible"
+    return "missing"
+
+
+def _aggregate_eligibility_status(
+    statuses: set[str],
+    *,
+    cas_eligible: bool | None,
+    historical_confirmed: bool,
+) -> str:
+    if not statuses:
+        if cas_eligible is None:
+            return "NOT_ASSESSED"
+        if historical_confirmed:
+            return "CONFIRMED_ELIGIBLE" if cas_eligible else "CONFIRMED_NOT_ELIGIBLE"
+        return "NOT_ASSESSED"
+    if len(statuses) == 1:
+        return next(iter(statuses))
+    return "MIXED"
+
+
+def _unique_schedule_metadata(
+    schedules: Sequence[SessionSchedule],
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    ids: list[str] = []
+    seen_ids: set[str] = set()
+    sources: list[str] = []
+    seen_sources: set[str] = set()
+    for schedule in schedules:
+        if schedule.schedule_id not in seen_ids:
+            seen_ids.add(schedule.schedule_id)
+            ids.append(schedule.schedule_id)
+        if schedule.source not in seen_sources:
+            seen_sources.add(schedule.source)
+            sources.append(schedule.source)
+    return tuple(ids), tuple(sources)
+
+
+def _build_class_report(
+    session_class: str,
+    *,
+    indices: Sequence[int],
+    rejected_indices: set[int],
+    zero_volume_count: int,
+    ohlc_error_count: int,
+    timestamps: Sequence[datetime],
+    duplicate_timestamps: Sequence[str],
+    off_grid_timestamps: Sequence[str],
+    observed_dates: Sequence[str],
+    expected_missing_intervals: Sequence[str],
+    coverage_status: str,
+) -> SessionClassReport:
+    total = len(indices)
+    rejected = sum(1 for idx in indices if idx in rejected_indices)
+    first_ts = min(timestamps).isoformat() if timestamps else None
+    last_ts = max(timestamps).isoformat() if timestamps else None
+    return SessionClassReport(
+        session_class=session_class,
+        total_records=total,
+        accepted_records=total - rejected,
+        rejected_records=rejected,
+        zero_volume_records=zero_volume_count,
+        ohlc_error_count=ohlc_error_count,
+        duplicate_timestamps=tuple(sorted(duplicate_timestamps)),
+        off_grid_timestamps=tuple(off_grid_timestamps),
+        first_timestamp=first_ts,
+        last_timestamp=last_ts,
+        observed_dates=tuple(sorted(set(observed_dates))),
+        expected_missing_intervals=tuple(expected_missing_intervals),
+        coverage_status=coverage_status,
+    )
+
+
 def validate_candles(
     candles: Sequence[CandleRecord],
     *,
     expected_timezone: str = DEFAULT_EXCHANGE_TIMEZONE,
     interval_minutes: int = 5,
-    session_start: time = DEFAULT_SESSION_START,
-    session_end: time = DEFAULT_SESSION_END,
+    session_start: time | None = None,
+    session_end: time | None = None,
     holidays: frozenset[date] = frozenset(),
     calendar: ExchangeCalendar | None = None,
     from_date: date | None = None,
     to_date: date | None = None,
     require_chronological: bool = True,
     sorted_for_validation: bool = False,
+    cas_eligible: bool | None = None,
+    cas_eligible_status: str | None = None,
+    cas_eligible_as_of_date: date | None = None,
+    historical_cas_eligibility_confirmed: bool = False,
 ) -> ValidationReport:
-    """Validate OHLCV candles against Phase 1 data-quality and coverage invariants."""
+    """Validate OHLCV candles with versioned CAS/continuous separation and coverage checks."""
     tz = ZoneInfo(expected_timezone)
     expected_offset = datetime(2025, 1, 2, 9, 15, tzinfo=tz).utcoffset()
     cal = calendar if calendar is not None else ExchangeCalendar(holidays=holidays)
@@ -170,8 +345,41 @@ def validate_candles(
 
     req_from = from_date.isoformat() if from_date is not None else None
     req_to = to_date.isoformat() if to_date is not None else None
+    eff_cas_status = (
+        cas_eligible_status
+        if cas_eligible_status is not None
+        else _default_cas_status(cas_eligible)
+    )
+    as_of_str = cas_eligible_as_of_date.isoformat() if cas_eligible_as_of_date else None
 
     if not candles:
+        empty_schedules: list[SessionSchedule] = []
+        empty_statuses: set[str] = set()
+        if from_date is not None and to_date is not None and from_date <= to_date:
+            for day in _date_range(from_date, to_date):
+                if day in cal.special_sessions or (day.weekday() < 5 and day not in all_holidays):
+                    resolved = resolve_session_schedule(
+                        day,
+                        cas_eligible=cas_eligible,
+                        cas_eligible_as_of_date=cas_eligible_as_of_date,
+                        historical_cas_eligibility_confirmed=historical_cas_eligibility_confirmed,
+                        special_session_bounds=cal.special_sessions.get(day),
+                        continuous_start_override=session_start,
+                        continuous_end_override=session_end,
+                    )
+                    empty_schedules.append(resolved.schedule)
+                    empty_statuses.add(resolved.eligibility_status)
+        sched_ids, sched_sources = _unique_schedule_metadata(empty_schedules)
+        hist_status = _aggregate_eligibility_status(
+            empty_statuses,
+            cas_eligible=cas_eligible,
+            historical_confirmed=historical_cas_eligibility_confirmed,
+        )
+        cas_cov = (
+            "NO_DATA"
+            if cas_eligible is True
+            else ("NOT_APPLICABLE" if cas_eligible is False else "NOT_ASSESSED")
+        )
         return ValidationReport(
             is_valid=False,
             total_records=0,
@@ -198,6 +406,23 @@ def validate_candles(
                     "Historical response returned 0 candles for the requested window.",
                 ),
             ),
+            session_classification_version=SESSION_CLASSIFICATION_VERSION,
+            session_schedule_ids=sched_ids,
+            session_schedule_sources=sched_sources,
+            cas_eligible=cas_eligible,
+            cas_eligible_status=eff_cas_status,
+            cas_eligible_as_of_date=as_of_str,
+            historical_cas_eligibility_status=hist_status,
+            continuous_session=_empty_class_report(
+                SESSION_CLASS_CONTINUOUS, coverage_status="NO_DATA"
+            ),
+            closing_auction_session=_empty_class_report(
+                SESSION_CLASS_CLOSING_AUCTION, coverage_status=cas_cov
+            ),
+            unclassified_extended_session=_empty_class_report(
+                SESSION_CLASS_UNCLASSIFIED_EXTENDED, coverage_status="NOT_APPLICABLE"
+            ),
+            closing_auction_missing_intervals=(),
         )
 
     issues: list[ValidationIssue] = []
@@ -206,11 +431,67 @@ def validate_candles(
     indices_by_timestamp: dict[str, list[int]] = defaultdict(list)
     off_grid: list[str] = []
     outside_session: list[str] = []
-    valid_session_slots_by_date: dict[date, set[datetime]] = {}
-    session_bounds_by_date: dict[date, tuple[time, time]] = {}
+
+    schedules_by_date: dict[date, SessionSchedule] = {}
+    eligibility_by_date: dict[date, str] = {}
+    non_override_eligibility_statuses: set[str] = set()
+
+    def _get_day_schedule(trading_date: date) -> tuple[SessionSchedule, str]:
+        if trading_date not in schedules_by_date:
+            resolved = resolve_session_schedule(
+                trading_date,
+                cas_eligible=cas_eligible,
+                cas_eligible_as_of_date=cas_eligible_as_of_date,
+                historical_cas_eligibility_confirmed=historical_cas_eligibility_confirmed,
+                special_session_bounds=cal.special_sessions.get(trading_date),
+                continuous_start_override=session_start,
+                continuous_end_override=session_end,
+            )
+            schedules_by_date[trading_date] = resolved.schedule
+            eligibility_by_date[trading_date] = resolved.eligibility_status
+            if resolved.schedule.cas_applicability != "special_override":
+                non_override_eligibility_statuses.add(resolved.eligibility_status)
+        return schedules_by_date[trading_date], eligibility_by_date[trading_date]
+
+    class_indices: dict[str, list[int]] = {
+        SESSION_CLASS_CONTINUOUS: [],
+        SESSION_CLASS_CLOSING_AUCTION: [],
+        SESSION_CLASS_UNCLASSIFIED_EXTENDED: [],
+    }
+    class_timestamps: dict[str, list[datetime]] = {
+        SESSION_CLASS_CONTINUOUS: [],
+        SESSION_CLASS_CLOSING_AUCTION: [],
+        SESSION_CLASS_UNCLASSIFIED_EXTENDED: [],
+    }
+    class_zero_volume: dict[str, int] = {
+        SESSION_CLASS_CONTINUOUS: 0,
+        SESSION_CLASS_CLOSING_AUCTION: 0,
+        SESSION_CLASS_UNCLASSIFIED_EXTENDED: 0,
+    }
+    class_ohlc_errors: dict[str, int] = {
+        SESSION_CLASS_CONTINUOUS: 0,
+        SESSION_CLASS_CLOSING_AUCTION: 0,
+        SESSION_CLASS_UNCLASSIFIED_EXTENDED: 0,
+    }
+    class_off_grid: dict[str, list[str]] = {
+        SESSION_CLASS_CONTINUOUS: [],
+        SESSION_CLASS_CLOSING_AUCTION: [],
+        SESSION_CLASS_UNCLASSIFIED_EXTENDED: [],
+    }
+    class_observed_dates: dict[str, set[str]] = {
+        SESSION_CLASS_CONTINUOUS: set(),
+        SESSION_CLASS_CLOSING_AUCTION: set(),
+        SESSION_CLASS_UNCLASSIFIED_EXTENDED: set(),
+    }
+    class_by_timestamp: dict[str, str] = {}
+
+    continuous_valid_slots_by_date: dict[date, set[datetime]] = {}
+    cas_valid_slots_by_date: dict[date, set[datetime]] = {}
 
     for index, candle in enumerate(candles):
         row_has_error = False
+        row_has_ohlc_error = False
+        row_class = SESSION_CLASS_UNCLASSIFIED_EXTENDED
         raw_ts: object = candle.timestamp
         if not isinstance(raw_ts, datetime):
             issues.append(
@@ -218,6 +499,7 @@ def validate_candles(
                     "error", "INVALID_TIMESTAMP_TYPE", index, None, "Timestamp must be datetime."
                 )
             )
+            class_indices[row_class].append(index)
             rejected_indices.add(index)
             continue
 
@@ -248,7 +530,22 @@ def validate_candles(
         localized = raw_ts.astimezone(tz) if raw_ts.tzinfo is not None else None
         if localized is not None:
             parsed_timestamps.append(localized)
-            indices_by_timestamp[localized.isoformat()].append(index)
+            iso_loc = localized.isoformat()
+            indices_by_timestamp[iso_loc].append(index)
+
+            bar_date = localized.date()
+            bar_time = localized.timetz().replace(tzinfo=None)
+            is_trading_day = bar_date in cal.special_sessions or (
+                bar_date.weekday() < 5 and bar_date not in all_holidays
+            )
+            schedule, _ = _get_day_schedule(bar_date)
+            row_class = (
+                classify_bar_time(bar_time, schedule)
+                if is_trading_day
+                else SESSION_CLASS_UNCLASSIFIED_EXTENDED
+            )
+            class_by_timestamp[iso_loc] = row_class
+            class_timestamps[row_class].append(localized)
 
             on_grid = (
                 localized.minute % interval_minutes == 0
@@ -257,6 +554,7 @@ def validate_candles(
             )
             if not on_grid:
                 off_grid.append(ts_str)
+                class_off_grid[row_class].append(ts_str)
                 issues.append(
                     ValidationIssue(
                         "error",
@@ -268,32 +566,29 @@ def validate_candles(
                 )
                 row_has_error = True
 
-            bar_date = localized.date()
-            bar_time = localized.timetz().replace(tzinfo=None)
-            special_bounds = cal.special_sessions.get(bar_date)
-            if special_bounds is not None:
-                eff_start, eff_end = special_bounds
-                is_trading_day = True
-            else:
-                eff_start, eff_end = session_start, session_end
-                is_trading_day = bar_date.weekday() < 5 and bar_date not in all_holidays
-
-            if not is_trading_day or bar_time < eff_start or bar_time > eff_end:
+            if row_class == SESSION_CLASS_UNCLASSIFIED_EXTENDED:
                 outside_session.append(ts_str)
+                class_observed_dates[row_class].add(bar_date.isoformat())
                 issues.append(
                     ValidationIssue(
                         "error",
                         "OUTSIDE_REGULAR_SESSION",
                         index,
                         ts_str,
-                        "Timestamp falls outside configured NSE equity session "
-                        "(use ExchangeCalendar.special_sessions for exceptional sessions).",
+                        f"Timestamp classified as '{SESSION_CLASS_UNCLASSIFIED_EXTENDED}' outside "
+                        f"schedule '{schedule.schedule_id}' (cas_eligible_status={eff_cas_status}; "
+                        "use ExchangeCalendar.special_sessions for exceptional sessions).",
                     )
                 )
                 row_has_error = True
             elif on_grid:
-                session_bounds_by_date[bar_date] = (eff_start, eff_end)
-                valid_session_slots_by_date.setdefault(bar_date, set()).add(localized)
+                class_observed_dates[row_class].add(bar_date.isoformat())
+                if row_class == SESSION_CLASS_CONTINUOUS:
+                    continuous_valid_slots_by_date.setdefault(bar_date, set()).add(localized)
+                elif row_class == SESSION_CLASS_CLOSING_AUCTION:
+                    cas_valid_slots_by_date.setdefault(bar_date, set()).add(localized)
+
+        class_indices[row_class].append(index)
 
         price_fields = (
             ("open", candle.open),
@@ -315,6 +610,7 @@ def validate_candles(
                 )
                 prices_ok = False
                 row_has_error = True
+                row_has_ohlc_error = True
 
         if prices_ok:
             if candle.high < max(candle.open, candle.close):
@@ -328,6 +624,7 @@ def validate_candles(
                     )
                 )
                 row_has_error = True
+                row_has_ohlc_error = True
             if candle.low > min(candle.open, candle.close):
                 issues.append(
                     ValidationIssue(
@@ -339,6 +636,7 @@ def validate_candles(
                     )
                 )
                 row_has_error = True
+                row_has_ohlc_error = True
             if candle.high < candle.low:
                 issues.append(
                     ValidationIssue(
@@ -350,6 +648,10 @@ def validate_candles(
                     )
                 )
                 row_has_error = True
+                row_has_ohlc_error = True
+
+        if row_has_ohlc_error:
+            class_ohlc_errors[row_class] += 1
 
         if (
             isinstance(candle.volume, bool)
@@ -366,6 +668,8 @@ def validate_candles(
                 )
             )
             row_has_error = True
+        elif candle.volume == 0:
+            class_zero_volume[row_class] += 1
 
         if candle.open_interest is not None and (
             isinstance(candle.open_interest, bool)
@@ -399,7 +703,14 @@ def validate_candles(
         )
 
     duplicates = tuple(sorted(ts for ts, idxs in indices_by_timestamp.items() if len(idxs) > 1))
+    class_duplicates: dict[str, list[str]] = {
+        SESSION_CLASS_CONTINUOUS: [],
+        SESSION_CLASS_CLOSING_AUCTION: [],
+        SESSION_CLASS_UNCLASSIFIED_EXTENDED: [],
+    }
     for dup in duplicates:
+        dup_class = class_by_timestamp.get(dup, SESSION_CLASS_UNCLASSIFIED_EXTENDED)
+        class_duplicates[dup_class].append(dup)
         for idx in indices_by_timestamp[dup]:
             rejected_indices.add(idx)
         issues.append(
@@ -408,37 +719,12 @@ def validate_candles(
                 "DUPLICATE_TIMESTAMP",
                 None,
                 dup,
-                "Duplicate candle timestamp detected; all colliding rows excluded from accepted.",
+                f"Duplicate candle timestamp detected in '{dup_class}'; "
+                "all colliding rows excluded from accepted.",
             )
         )
 
-    observed_dates = tuple(sorted(d.isoformat() for d in valid_session_slots_by_date))
-    missing_intervals: list[str] = []
-    for trading_date in sorted(valid_session_slots_by_date):
-        eff_start, eff_end = session_bounds_by_date[trading_date]
-        observed = valid_session_slots_by_date[trading_date]
-        for slot in _expected_session_slots(
-            trading_date,
-            start=eff_start,
-            end=eff_end,
-            step_min=interval_minutes,
-            tz=tz,
-        ):
-            if slot not in observed:
-                missing_intervals.append(slot.isoformat())
-
-    if missing_intervals:
-        issues.append(
-            ValidationIssue(
-                "warning",
-                "MISSING_INTRADAY_INTERVALS",
-                None,
-                None,
-                f"{len(missing_intervals)} expected intraday {interval_minutes}m intervals missing "
-                "(not auto-filled; verify partial sessions or unconfigured holidays).",
-            )
-        )
-
+    # Resolve schedules across expected trading dates in [from_date, to_date] as well.
     missing_trading_dates: list[str] = []
     calendar_authoritative = cal.calendar_complete or cal.known_trading_dates is not None
     if from_date is not None and to_date is not None and from_date <= to_date:
@@ -449,41 +735,217 @@ def validate_candles(
                 expected_day = day in cal.known_trading_dates
             else:
                 expected_day = day.weekday() < 5 and day not in all_holidays
-            if expected_day and day not in valid_session_slots_by_date:
-                missing_trading_dates.append(day.isoformat())
+            if expected_day:
+                _get_day_schedule(day)
+                if day not in continuous_valid_slots_by_date:
+                    missing_trading_dates.append(day.isoformat())
 
-        if missing_trading_dates:
-            if calendar_authoritative:
-                issues.append(
-                    ValidationIssue(
-                        "error",
-                        "MISSING_TRADING_DAY",
-                        None,
-                        None,
-                        f"{len(missing_trading_dates)} expected trading day(s) completely absent: "
-                        f"{', '.join(missing_trading_dates)}.",
-                    )
-                )
-            else:
-                issues.append(
-                    ValidationIssue(
-                        "warning",
-                        "MISSING_OR_UNVERIFIED_TRADING_DAY",
-                        None,
-                        None,
-                        f"{len(missing_trading_dates)} weekday(s) absent without a complete "
-                        f"exchange calendar: {', '.join(missing_trading_dates)}.",
-                    )
-                )
+    # Continuous-session intraday missing intervals (never includes CAS slots).
+    continuous_missing_intervals: list[str] = []
+    for trading_date in sorted(continuous_valid_slots_by_date):
+        schedule, _ = _get_day_schedule(trading_date)
+        observed = continuous_valid_slots_by_date[trading_date]
+        for slot in _expected_session_slots(
+            trading_date,
+            start=schedule.continuous_start,
+            end=schedule.continuous_end,
+            step_min=interval_minutes,
+            tz=tz,
+        ):
+            if slot not in observed:
+                continuous_missing_intervals.append(slot.isoformat())
 
-        if not calendar_authoritative:
+    if continuous_missing_intervals:
+        issues.append(
+            ValidationIssue(
+                "warning",
+                "MISSING_INTRADAY_INTERVALS",
+                None,
+                None,
+                f"{len(continuous_missing_intervals)} expected continuous {interval_minutes}m "
+                "intervals missing (not auto-filled; verify partial sessions or holidays).",
+            )
+        )
+
+    # Closing-auction missing intervals tracked strictly separately.
+    cas_observed_or_expected_dates = sorted(
+        set(continuous_valid_slots_by_date) | set(cas_valid_slots_by_date)
+    )
+    cas_missing_intervals: list[str] = []
+    any_cas_schedule = False
+    for trading_date in cas_observed_or_expected_dates:
+        schedule, _ = _get_day_schedule(trading_date)
+        if schedule.closing_auction_start is None or schedule.closing_auction_end is None:
+            continue
+        any_cas_schedule = True
+        observed_cas = cas_valid_slots_by_date.get(trading_date, set())
+        for slot in _expected_session_slots(
+            trading_date,
+            start=schedule.closing_auction_start,
+            end=schedule.closing_auction_end,
+            step_min=interval_minutes,
+            tz=tz,
+        ):
+            if slot not in observed_cas:
+                cas_missing_intervals.append(slot.isoformat())
+
+    if any(sched.closing_auction_start is not None for sched in schedules_by_date.values()):
+        any_cas_schedule = True
+
+    if cas_missing_intervals:
+        issues.append(
+            ValidationIssue(
+                "warning",
+                "MISSING_CLOSING_AUCTION_INTERVALS",
+                None,
+                None,
+                f"{len(cas_missing_intervals)} expected closing_auction {interval_minutes}m "
+                "intervals missing relative to documented CAS window (not auto-filled).",
+            )
+        )
+
+    if (
+        from_date is not None
+        and to_date is not None
+        and from_date <= to_date
+        and missing_trading_dates
+    ):
+        if calendar_authoritative:
+            issues.append(
+                ValidationIssue(
+                    "error",
+                    "MISSING_TRADING_DAY",
+                    None,
+                    None,
+                    f"{len(missing_trading_dates)} expected trading day(s) completely absent: "
+                    f"{', '.join(missing_trading_dates)}.",
+                )
+            )
+        else:
+            issues.append(
+                ValidationIssue(
+                    "warning",
+                    "MISSING_OR_UNVERIFIED_TRADING_DAY",
+                    None,
+                    None,
+                    f"{len(missing_trading_dates)} weekday(s) absent without a complete "
+                    f"exchange calendar: {', '.join(missing_trading_dates)}.",
+                )
+            )
+
+    hist_status = _aggregate_eligibility_status(
+        non_override_eligibility_statuses,
+        cas_eligible=cas_eligible,
+        historical_confirmed=historical_cas_eligibility_confirmed,
+    )
+    has_unassessed_cas = "NOT_ASSESSED" in non_override_eligibility_statuses
+
+    if has_unassessed_cas:
+        if cas_eligible is None:
+            issues.append(
+                ValidationIssue(
+                    "warning",
+                    "CAS_ELIGIBILITY_UNKNOWN",
+                    None,
+                    None,
+                    f"Instrument cas_eligible status is '{eff_cas_status}'; "
+                    "historical CAS applicability is NOT_ASSESSED and 15:30+ bars are not "
+                    "classified as closing_auction.",
+                )
+            )
+        else:
+            issues.append(
+                ValidationIssue(
+                    "warning",
+                    "HISTORICAL_CAS_ELIGIBILITY_UNCONFIRMED",
+                    None,
+                    None,
+                    "BOD cas_eligible snapshot does not establish historical eligibility for all "
+                    "evaluated dates; historical CAS applicability is marked NOT_ASSESSED.",
+                )
+            )
+
+    if (
+        from_date is not None
+        and to_date is not None
+        and from_date <= to_date
+        and calendar_authoritative
+    ):
+        if has_unassessed_cas:
+            continuous_coverage = "NOT_ASSESSED"
             coverage_status = "NOT_ASSESSED"
-        elif missing_trading_dates or missing_intervals:
+        elif missing_trading_dates or continuous_missing_intervals:
+            continuous_coverage = "INCOMPLETE"
             coverage_status = "INCOMPLETE"
         else:
-            coverage_status = "COMPLETE"
+            continuous_coverage = "COMPLETE"
+            coverage_status = "INCOMPLETE" if cas_missing_intervals else "COMPLETE"
     else:
+        continuous_coverage = "NOT_ASSESSED"
         coverage_status = "NOT_ASSESSED"
+
+    if not any_cas_schedule:
+        cas_coverage = "NOT_ASSESSED" if has_unassessed_cas else "NOT_APPLICABLE"
+    elif (
+        from_date is None
+        or to_date is None
+        or from_date > to_date
+        or not calendar_authoritative
+        or has_unassessed_cas
+    ):
+        cas_coverage = "NOT_ASSESSED"
+    elif cas_missing_intervals or missing_trading_dates:
+        cas_coverage = "INCOMPLETE"
+    else:
+        cas_coverage = "COMPLETE"
+
+    continuous_report = _build_class_report(
+        SESSION_CLASS_CONTINUOUS,
+        indices=class_indices[SESSION_CLASS_CONTINUOUS],
+        rejected_indices=rejected_indices,
+        zero_volume_count=class_zero_volume[SESSION_CLASS_CONTINUOUS],
+        ohlc_error_count=class_ohlc_errors[SESSION_CLASS_CONTINUOUS],
+        timestamps=class_timestamps[SESSION_CLASS_CONTINUOUS],
+        duplicate_timestamps=class_duplicates[SESSION_CLASS_CONTINUOUS],
+        off_grid_timestamps=class_off_grid[SESSION_CLASS_CONTINUOUS],
+        observed_dates=sorted(class_observed_dates[SESSION_CLASS_CONTINUOUS]),
+        expected_missing_intervals=continuous_missing_intervals,
+        coverage_status=continuous_coverage,
+    )
+    closing_auction_report = _build_class_report(
+        SESSION_CLASS_CLOSING_AUCTION,
+        indices=class_indices[SESSION_CLASS_CLOSING_AUCTION],
+        rejected_indices=rejected_indices,
+        zero_volume_count=class_zero_volume[SESSION_CLASS_CLOSING_AUCTION],
+        ohlc_error_count=class_ohlc_errors[SESSION_CLASS_CLOSING_AUCTION],
+        timestamps=class_timestamps[SESSION_CLASS_CLOSING_AUCTION],
+        duplicate_timestamps=class_duplicates[SESSION_CLASS_CLOSING_AUCTION],
+        off_grid_timestamps=class_off_grid[SESSION_CLASS_CLOSING_AUCTION],
+        observed_dates=sorted(class_observed_dates[SESSION_CLASS_CLOSING_AUCTION]),
+        expected_missing_intervals=cas_missing_intervals,
+        coverage_status=cas_coverage,
+    )
+    unclassified_report = _build_class_report(
+        SESSION_CLASS_UNCLASSIFIED_EXTENDED,
+        indices=class_indices[SESSION_CLASS_UNCLASSIFIED_EXTENDED],
+        rejected_indices=rejected_indices,
+        zero_volume_count=class_zero_volume[SESSION_CLASS_UNCLASSIFIED_EXTENDED],
+        ohlc_error_count=class_ohlc_errors[SESSION_CLASS_UNCLASSIFIED_EXTENDED],
+        timestamps=class_timestamps[SESSION_CLASS_UNCLASSIFIED_EXTENDED],
+        duplicate_timestamps=class_duplicates[SESSION_CLASS_UNCLASSIFIED_EXTENDED],
+        off_grid_timestamps=class_off_grid[SESSION_CLASS_UNCLASSIFIED_EXTENDED],
+        observed_dates=sorted(class_observed_dates[SESSION_CLASS_UNCLASSIFIED_EXTENDED]),
+        expected_missing_intervals=(),
+        coverage_status=(
+            "NOT_APPLICABLE"
+            if not class_indices[SESSION_CLASS_UNCLASSIFIED_EXTENDED]
+            else "REJECTED"
+        ),
+    )
+
+    ordered_schedules = [schedules_by_date[d] for d in sorted(schedules_by_date)]
+    sched_ids, sched_sources = _unique_schedule_metadata(ordered_schedules)
+    observed_dates = tuple(sorted(d.isoformat() for d in continuous_valid_slots_by_date))
 
     has_error = any(issue.severity == "error" for issue in issues)
     total_records = len(candles)
@@ -504,6 +966,17 @@ def validate_candles(
         duplicate_timestamps=duplicates,
         off_grid_timestamps=tuple(off_grid),
         outside_session_timestamps=tuple(outside_session),
-        expected_missing_intervals=tuple(missing_intervals),
+        expected_missing_intervals=tuple(continuous_missing_intervals),
         issues=tuple(issues),
+        session_classification_version=SESSION_CLASSIFICATION_VERSION,
+        session_schedule_ids=sched_ids,
+        session_schedule_sources=sched_sources,
+        cas_eligible=cas_eligible,
+        cas_eligible_status=eff_cas_status,
+        cas_eligible_as_of_date=as_of_str,
+        historical_cas_eligibility_status=hist_status,
+        continuous_session=continuous_report,
+        closing_auction_session=closing_auction_report,
+        unclassified_extended_session=unclassified_report,
+        closing_auction_missing_intervals=tuple(cas_missing_intervals),
     )

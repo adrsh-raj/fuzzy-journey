@@ -66,6 +66,16 @@ def _optional_int(entry: Mapping[str, object], key: str) -> int | None:
     return None
 
 
+def _parse_cas_eligible(entry: Mapping[str, object]) -> tuple[bool | None, str]:
+    """Parse tri-state ``cas_eligible`` without coercing ints/strings to bool."""
+    if "cas_eligible" not in entry or entry["cas_eligible"] is None:
+        return None, "missing"
+    value = entry["cas_eligible"]
+    if isinstance(value, bool):
+        return value, ("eligible" if value else "not_eligible")
+    return None, "malformed"
+
+
 def _required_str(entry: Mapping[str, object], key: str) -> str:
     value = entry.get(key)
     if not isinstance(value, str) or not value.strip():
@@ -143,6 +153,8 @@ def parse_instrument_master(
             )
         )
 
+        cas_eligible, cas_eligible_status = _parse_cas_eligible(item)
+
         filtered.append(
             InstrumentRecord(
                 trading_symbol=_required_str(item, "trading_symbol"),
@@ -157,6 +169,8 @@ def parse_instrument_master(
                 exchange_token=exchange_token,
                 source=source_url,
                 downloaded_at=downloaded_at,
+                cas_eligible=cas_eligible,
+                cas_eligible_status=cas_eligible_status,
             )
         )
 

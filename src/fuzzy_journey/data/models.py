@@ -22,6 +22,8 @@ class InstrumentRecord:
     exchange_token: str | None
     source: str
     downloaded_at: str
+    cas_eligible: bool | None = None
+    cas_eligible_status: str = "missing"  # "eligible" | "not_eligible" | "missing" | "malformed"
 
     def to_dict(self) -> dict[str, object]:
         """Serialize to a JSON-compatible dictionary."""
@@ -121,7 +123,18 @@ class ManifestRecord:
     corporate_action_adjustment_status: str
     provenance: str
     raw_file_path: str
+    session_classification_version: str | None = None
+    session_schedule_ids: tuple[str, ...] = ()
+    session_schedule_sources: tuple[str, ...] = ()
+    cas_eligible_at_retrieval: bool | None = None
+    cas_eligible_status: str | None = None
+    cas_eligible_as_of_date: str | None = None
+    historical_cas_eligibility_status: str | None = None
+    source_commit_sha: str | None = None
 
     def to_dict(self) -> dict[str, object]:
         """Serialize to a JSON-compatible dictionary (never contains credentials)."""
-        return asdict(self)
+        payload = asdict(self)
+        payload["session_schedule_ids"] = list(self.session_schedule_ids)
+        payload["session_schedule_sources"] = list(self.session_schedule_sources)
+        return payload
