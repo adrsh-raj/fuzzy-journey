@@ -233,6 +233,7 @@ def test_load_env_file_missing_raises(tmp_path: Path) -> None:
     with pytest.raises(ConfigurationError, match="not found"):
         load_env_file(tmp_path / "missing.env")
 
+
 @pytest.mark.unit
 def test_secret_value_is_immutable() -> None:
     secret = SecretValue("immutable-demo-secret")

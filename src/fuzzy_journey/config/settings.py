@@ -54,6 +54,7 @@ class SecretValue:
     """Immutable wrapper that prevents accidental secret exposure in logs or reprs."""
 
     __slots__ = ("_value",)
+    _value: str
 
     def __init__(self, value: str) -> None:
         object.__setattr__(self, "_value", value)
