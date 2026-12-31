@@ -1,6 +1,6 @@
 # Fuzzy Journey — AI-Assisted Equity Trading Intelligence
 
-**Status:** Phase 0 completed (PR #1 merged on 2026-12-31) / Phase 1 not started — awaiting explicit owner authorization  
+**Status:** Phase 0 completed (PR #1 merged on 2026-12-31) / Phase 1 authorized by owner on 2026-12-31 — implementation may begin  
 **Market:** Indian NSE cash equities  
 **Primary timeframe:** 5-minute bars  
 **Initial mode:** Research, backtesting, and paper trading only  
@@ -131,7 +131,7 @@ Adapt to the actual implementation only after documenting the chosen stack.
 
 ### Phase 1 — Data-source and instrument foundation
 
-**Status:** Not started — awaiting explicit owner authorization.
+**Status:** Authorized by owner on 2026-12-31; implementation may begin. Acceptance gate remains pending.
 - Confirm permitted provider, API entitlements, NSE cash instruments, symbol/token mapping, timestamps/timezone, corporate actions, and historical retention.
 - Implement provider interface and one provider adapter only after confirming its current API contract.
 - Support 5-minute historical OHLCV first; document rate limits, missing bars, adjustment policy, and licensing.
@@ -234,4 +234,4 @@ If a check cannot be run, report it as NOT RUN; never claim it passed. Do not st
 
 ## 9. Immediate next action
 
-**Phase 0 is completed** and merged into `main` via PR #1. **Phase 1 has NOT started** and remains **awaiting explicit owner authorization**. Do not fetch market data, connect a broker, start model training, or begin Phase 1 without explicit approval.
+**Phase 0 is completed** and merged into `main` via PR #1. **Phase 1 is authorized** by the owner on 2026-12-31. Implement only the Phase 1 data-source and instrument foundation. Do not begin Phase 2, feature engineering, signal generation, backtesting, ML training, or live order execution without separate explicit authorization.
