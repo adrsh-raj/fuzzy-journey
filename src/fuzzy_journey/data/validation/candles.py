@@ -1,20 +1,22 @@
 """Auditable Phase 1 validation for 5-minute NSE cash-equity OHLCV candles.
 
-Implements Option A Closing Auction Session (CAS) remediation:
+Implements Option A v2 Closing Auction Session (CAS) remediation:
 - Resolves a versioned, date-effective ``SessionSchedule`` per date from
-  ``fuzzy_journey.data.validation.schedules`` using tri-state ``cas_eligible``
-  metadata and historical effective dates.
-- Classifies every candle distinctly into ``continuous``, ``closing_auction``,
-  or ``unclassified_extended`` without merging auction rows into continuous
-  slots or modifying raw rows/bytes.
-- Computes independent validation statistics (counts, accepted/rejected,
-  zero-volume count, OHLC errors, duplicates, off-grid, time ranges, missing
-  intervals, coverage status) per session class.
+  ``fuzzy_journey.data.validation.schedules``:
+  - ``< 2026-08-03``: pre-CAS regular session (``09:15..15:25``, ``NOT_APPLICABLE``).
+  - ``>= 2026-08-03`` confirmed: definitive legacy CAS (through ``2026-12-06``),
+    revised CAS (from ``2026-12-07``), or non-CAS schedule.
+  - ``>= 2026-08-03`` unconfirmed (``NOT_ASSESSED``): only the guaranteed
+    continuous window is classified as ``continuous``; the differing CAS-vs-non-CAS
+    window is held in ``unclassified_extended`` (never asserted as confirmed
+    ``continuous`` or ``closing_auction``) and recorded separately in
+    ``ambiguous_cas_window_timestamps``.
+- Uses ``ExchangeCalendar.known_trading_dates`` consistently for BOTH per-candle
+  date classification AND coverage date enumeration.
+- Computes coverage and missing-interval statistics strictly from **accepted,
+  unique, fully valid** rows (after OHLCV validation and duplicate rejection).
 - Empty requested samples fail validation with ``NO_DATA``.
-- ``unclassified_extended`` rows (including ``15:30``/``15:35`` for non-CAS or
-  unknown-eligibility equities) are rejected with ``OUTSIDE_REGULAR_SESSION``.
-- Unconfirmed historical CAS eligibility or incomplete exchange calendars are
-  reported honestly as ``NOT_ASSESSED``.
+- Hard out-of-session rows are rejected with ``OUTSIDE_REGULAR_SESSION``.
 """
 
 from __future__ import annotations
@@ -29,19 +31,21 @@ from zoneinfo import ZoneInfo
 
 from fuzzy_journey.data.models import CandleRecord
 from fuzzy_journey.data.validation.schedules import (
+    CAS_INITIAL_EFFECTIVE_DATE,
     SESSION_CLASS_CLOSING_AUCTION,
     SESSION_CLASS_CONTINUOUS,
     SESSION_CLASS_UNCLASSIFIED_EXTENDED,
     SESSION_CLASSIFICATION_VERSION,
     SessionSchedule,
     classify_bar_time,
+    is_ambiguous_cas_window_time,
     resolve_session_schedule,
 )
 
 DEFAULT_EXCHANGE_TIMEZONE = "Asia/Kolkata"
 DEFAULT_SESSION_START = time(9, 15)
-# Non-CAS regular continuous 09:15-15:30 IST session; last 5m bar starts at 15:25.
-# CAS-eligible equities use versioned date-effective schedules in schedules.py.
+# Pre-CAS and non-CAS regular continuous 09:15-15:30 IST session (last 5m bar starts 15:25).
+# CAS-eligible and unconfirmed dates >= 2026-08-03 use schedules.py.
 DEFAULT_SESSION_END = time(15, 25)
 
 
@@ -91,7 +95,7 @@ class SessionClassReport:
     last_timestamp: str | None
     observed_dates: tuple[str, ...]
     expected_missing_intervals: tuple[str, ...]
-    coverage_status: str  # "NOT_APPLICABLE", "NO_DATA", "NOT_ASSESSED", "COMPLETE", "INCOMPLETE"
+    coverage_status: str
 
     def to_dict(self) -> dict[str, object]:
         """Serialize to a JSON-compatible dictionary."""
@@ -144,6 +148,7 @@ class ValidationReport:
     closing_auction_session: SessionClassReport
     unclassified_extended_session: SessionClassReport
     closing_auction_missing_intervals: tuple[str, ...]
+    ambiguous_cas_window_timestamps: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, object]:
         """Serialize to a JSON-compatible dictionary."""
@@ -163,6 +168,7 @@ class ValidationReport:
             "duplicate_timestamps": list(self.duplicate_timestamps),
             "off_grid_timestamps": list(self.off_grid_timestamps),
             "outside_session_timestamps": list(self.outside_session_timestamps),
+            "ambiguous_cas_window_timestamps": list(self.ambiguous_cas_window_timestamps),
             "expected_missing_intervals": list(self.expected_missing_intervals),
             "closing_auction_missing_intervals": list(self.closing_auction_missing_intervals),
             "session_classification_version": self.session_classification_version,
@@ -224,6 +230,18 @@ def _date_range(start: date, end: date) -> list[date]:
     return days
 
 
+def _is_expected_trading_day(
+    day: date,
+    cal: ExchangeCalendar,
+    all_holidays: frozenset[date],
+) -> bool:
+    if day in cal.special_sessions:
+        return True
+    if cal.known_trading_dates is not None:
+        return day in cal.known_trading_dates and day not in all_holidays
+    return day.weekday() < 5 and day not in all_holidays
+
+
 def _empty_class_report(session_class: str, *, coverage_status: str) -> SessionClassReport:
     return SessionClassReport(
         session_class=session_class,
@@ -255,12 +273,18 @@ def _aggregate_eligibility_status(
     *,
     cas_eligible: bool | None,
     historical_confirmed: bool,
+    from_date: date | None,
+    to_date: date | None,
 ) -> str:
     if not statuses:
+        if to_date is not None and to_date < CAS_INITIAL_EFFECTIVE_DATE:
+            return "NOT_APPLICABLE"
         if cas_eligible is None:
             return "NOT_ASSESSED"
         if historical_confirmed:
             return "CONFIRMED_ELIGIBLE" if cas_eligible else "CONFIRMED_NOT_ELIGIBLE"
+        if from_date is not None and from_date < CAS_INITIAL_EFFECTIVE_DATE:
+            return "NOT_ASSESSED"
         return "NOT_ASSESSED"
     if len(statuses) == 1:
         return next(iter(statuses))
@@ -337,7 +361,7 @@ def validate_candles(
     cas_eligible_as_of_date: date | None = None,
     historical_cas_eligibility_confirmed: bool = False,
 ) -> ValidationReport:
-    """Validate OHLCV candles with versioned CAS/continuous separation and coverage checks."""
+    """Validate OHLCV candles with versioned CAS v2 schedules and usable-only coverage."""
     tz = ZoneInfo(expected_timezone)
     expected_offset = datetime(2025, 1, 2, 9, 15, tzinfo=tz).utcoffset()
     cal = calendar if calendar is not None else ExchangeCalendar(holidays=holidays)
@@ -357,7 +381,7 @@ def validate_candles(
         empty_statuses: set[str] = set()
         if from_date is not None and to_date is not None and from_date <= to_date:
             for day in _date_range(from_date, to_date):
-                if day in cal.special_sessions or (day.weekday() < 5 and day not in all_holidays):
+                if _is_expected_trading_day(day, cal, all_holidays):
                     resolved = resolve_session_schedule(
                         day,
                         cas_eligible=cas_eligible,
@@ -368,18 +392,25 @@ def validate_candles(
                         continuous_end_override=session_end,
                     )
                     empty_schedules.append(resolved.schedule)
-                    empty_statuses.add(resolved.eligibility_status)
+                    if resolved.schedule.cas_applicability != "special_override":
+                        empty_statuses.add(resolved.eligibility_status)
         sched_ids, sched_sources = _unique_schedule_metadata(empty_schedules)
         hist_status = _aggregate_eligibility_status(
             empty_statuses,
             cas_eligible=cas_eligible,
             historical_confirmed=historical_cas_eligibility_confirmed,
+            from_date=from_date,
+            to_date=to_date,
         )
-        cas_cov = (
-            "NO_DATA"
-            if cas_eligible is True
-            else ("NOT_APPLICABLE" if cas_eligible is False else "NOT_ASSESSED")
-        )
+        has_cas_sched = any(s.closing_auction_start is not None for s in empty_schedules)
+        if has_cas_sched:
+            cas_cov = "NO_DATA"
+        elif "NOT_ASSESSED" in empty_statuses or (
+            not empty_statuses and hist_status == "NOT_ASSESSED"
+        ):
+            cas_cov = "NOT_ASSESSED"
+        else:
+            cas_cov = "NOT_APPLICABLE"
         return ValidationReport(
             is_valid=False,
             total_records=0,
@@ -423,6 +454,7 @@ def validate_candles(
                 SESSION_CLASS_UNCLASSIFIED_EXTENDED, coverage_status="NOT_APPLICABLE"
             ),
             closing_auction_missing_intervals=(),
+            ambiguous_cas_window_timestamps=(),
         )
 
     issues: list[ValidationIssue] = []
@@ -431,6 +463,8 @@ def validate_candles(
     indices_by_timestamp: dict[str, list[int]] = defaultdict(list)
     off_grid: list[str] = []
     outside_session: list[str] = []
+    ambiguous_cas_window: list[str] = []
+    ambiguous_indices: set[int] = set()
 
     schedules_by_date: dict[date, SessionSchedule] = {}
     eligibility_by_date: dict[date, str] = {}
@@ -478,15 +512,10 @@ def validate_candles(
         SESSION_CLASS_CLOSING_AUCTION: [],
         SESSION_CLASS_UNCLASSIFIED_EXTENDED: [],
     }
-    class_observed_dates: dict[str, set[str]] = {
-        SESSION_CLASS_CONTINUOUS: set(),
-        SESSION_CLASS_CLOSING_AUCTION: set(),
-        SESSION_CLASS_UNCLASSIFIED_EXTENDED: set(),
-    }
+    unclassified_dates: set[str] = set()
     class_by_timestamp: dict[str, str] = {}
-
-    continuous_valid_slots_by_date: dict[date, set[datetime]] = {}
-    cas_valid_slots_by_date: dict[date, set[datetime]] = {}
+    # Deferred until OHLCV validation and duplicate detection finalize rejected_indices.
+    slot_candidates: list[tuple[int, date, datetime, str]] = []
 
     for index, candle in enumerate(candles):
         row_has_error = False
@@ -535,9 +564,7 @@ def validate_candles(
 
             bar_date = localized.date()
             bar_time = localized.timetz().replace(tzinfo=None)
-            is_trading_day = bar_date in cal.special_sessions or (
-                bar_date.weekday() < 5 and bar_date not in all_holidays
-            )
+            is_trading_day = _is_expected_trading_day(bar_date, cal, all_holidays)
             schedule, _ = _get_day_schedule(bar_date)
             row_class = (
                 classify_bar_time(bar_time, schedule)
@@ -567,26 +594,40 @@ def validate_candles(
                 row_has_error = True
 
             if row_class == SESSION_CLASS_UNCLASSIFIED_EXTENDED:
-                outside_session.append(ts_str)
-                class_observed_dates[row_class].add(bar_date.isoformat())
-                issues.append(
-                    ValidationIssue(
-                        "error",
-                        "OUTSIDE_REGULAR_SESSION",
-                        index,
-                        ts_str,
-                        f"Timestamp classified as '{SESSION_CLASS_UNCLASSIFIED_EXTENDED}' outside "
-                        f"schedule '{schedule.schedule_id}' (cas_eligible_status={eff_cas_status}; "
-                        "use ExchangeCalendar.special_sessions for exceptional sessions).",
+                unclassified_dates.add(bar_date.isoformat())
+                if is_trading_day and is_ambiguous_cas_window_time(bar_time, schedule):
+                    ambiguous_cas_window.append(ts_str)
+                    ambiguous_indices.add(index)
+                    issues.append(
+                        ValidationIssue(
+                            "error",
+                            "UNCONFIRMED_CAS_WINDOW_NOT_ASSESSED",
+                            index,
+                            ts_str,
+                            f"Timestamp falls in the unconfirmed CAS-vs-non-CAS window "
+                            f"({schedule.ambiguous_wall_window}) under '{schedule.schedule_id}' "
+                            f"(cas_eligible_status={eff_cas_status}); held in "
+                            f"'{SESSION_CLASS_UNCLASSIFIED_EXTENDED}' without asserting "
+                            "continuous or closing_auction.",
+                        )
                     )
-                )
+                else:
+                    outside_session.append(ts_str)
+                    issues.append(
+                        ValidationIssue(
+                            "error",
+                            "OUTSIDE_REGULAR_SESSION",
+                            index,
+                            ts_str,
+                            f"Timestamp classified as '{SESSION_CLASS_UNCLASSIFIED_EXTENDED}' "
+                            f"outside schedule '{schedule.schedule_id}' "
+                            f"(cas_eligible_status={eff_cas_status}; use "
+                            "ExchangeCalendar.special_sessions for exceptional sessions).",
+                        )
+                    )
                 row_has_error = True
             elif on_grid:
-                class_observed_dates[row_class].add(bar_date.isoformat())
-                if row_class == SESSION_CLASS_CONTINUOUS:
-                    continuous_valid_slots_by_date.setdefault(bar_date, set()).add(localized)
-                elif row_class == SESSION_CLASS_CLOSING_AUCTION:
-                    cas_valid_slots_by_date.setdefault(bar_date, set()).add(localized)
+                slot_candidates.append((index, bar_date, localized, row_class))
 
         class_indices[row_class].append(index)
 
@@ -724,23 +765,28 @@ def validate_candles(
             )
         )
 
+    # Populate usable coverage slots strictly from accepted, unique, fully valid rows.
+    continuous_valid_slots_by_date: dict[date, set[datetime]] = {}
+    cas_valid_slots_by_date: dict[date, set[datetime]] = {}
+    for index, bar_date, localized, row_class in slot_candidates:
+        if index in rejected_indices:
+            continue
+        if row_class == SESSION_CLASS_CONTINUOUS:
+            continuous_valid_slots_by_date.setdefault(bar_date, set()).add(localized)
+        elif row_class == SESSION_CLASS_CLOSING_AUCTION:
+            cas_valid_slots_by_date.setdefault(bar_date, set()).add(localized)
+
     # Resolve schedules across expected trading dates in [from_date, to_date] as well.
     missing_trading_dates: list[str] = []
     calendar_authoritative = cal.calendar_complete or cal.known_trading_dates is not None
     if from_date is not None and to_date is not None and from_date <= to_date:
         for day in _date_range(from_date, to_date):
-            if day in cal.special_sessions:
-                expected_day = True
-            elif cal.known_trading_dates is not None:
-                expected_day = day in cal.known_trading_dates
-            else:
-                expected_day = day.weekday() < 5 and day not in all_holidays
-            if expected_day:
+            if _is_expected_trading_day(day, cal, all_holidays):
                 _get_day_schedule(day)
                 if day not in continuous_valid_slots_by_date:
                     missing_trading_dates.append(day.isoformat())
 
-    # Continuous-session intraday missing intervals (never includes CAS slots).
+    # Continuous-session intraday missing intervals (accepted, unique, valid slots only).
     continuous_missing_intervals: list[str] = []
     for trading_date in sorted(continuous_valid_slots_by_date):
         schedule, _ = _get_day_schedule(trading_date)
@@ -763,11 +809,11 @@ def validate_candles(
                 None,
                 None,
                 f"{len(continuous_missing_intervals)} expected continuous {interval_minutes}m "
-                "intervals missing (not auto-filled; verify partial sessions or holidays).",
+                "intervals missing usable accepted candles (not auto-filled).",
             )
         )
 
-    # Closing-auction missing intervals tracked strictly separately.
+    # Closing-auction missing intervals tracked strictly separately (usable accepted slots only).
     cas_observed_or_expected_dates = sorted(
         set(continuous_valid_slots_by_date) | set(cas_valid_slots_by_date)
     )
@@ -800,7 +846,7 @@ def validate_candles(
                 None,
                 None,
                 f"{len(cas_missing_intervals)} expected closing_auction {interval_minutes}m "
-                "intervals missing relative to documented CAS window (not auto-filled).",
+                "intervals missing usable accepted candles relative to documented CAS window.",
             )
         )
 
@@ -837,6 +883,8 @@ def validate_candles(
         non_override_eligibility_statuses,
         cas_eligible=cas_eligible,
         historical_confirmed=historical_cas_eligibility_confirmed,
+        from_date=from_date,
+        to_date=to_date,
     )
     has_unassessed_cas = "NOT_ASSESSED" in non_override_eligibility_statuses
 
@@ -849,8 +897,8 @@ def validate_candles(
                     None,
                     None,
                     f"Instrument cas_eligible status is '{eff_cas_status}'; "
-                    "historical CAS applicability is NOT_ASSESSED and 15:30+ bars are not "
-                    "classified as closing_auction.",
+                    "historical CAS applicability is NOT_ASSESSED and differing CAS-window "
+                    "bars are held in 'unclassified_extended'.",
                 )
             )
         else:
@@ -861,7 +909,8 @@ def validate_candles(
                     None,
                     None,
                     "BOD cas_eligible snapshot does not establish historical eligibility for all "
-                    "evaluated dates; historical CAS applicability is marked NOT_ASSESSED.",
+                    "evaluated dates >= 2026-08-03; differing CAS-window bars are held in "
+                    "'unclassified_extended' and historical CAS applicability is NOT_ASSESSED.",
                 )
             )
 
@@ -899,6 +948,14 @@ def validate_candles(
     else:
         cas_coverage = "COMPLETE"
 
+    unclassified_indices = class_indices[SESSION_CLASS_UNCLASSIFIED_EXTENDED]
+    if not unclassified_indices:
+        unclassified_coverage = "NOT_APPLICABLE"
+    elif outside_session or any(idx not in ambiguous_indices for idx in unclassified_indices):
+        unclassified_coverage = "REJECTED"
+    else:
+        unclassified_coverage = "NOT_ASSESSED"
+
     continuous_report = _build_class_report(
         SESSION_CLASS_CONTINUOUS,
         indices=class_indices[SESSION_CLASS_CONTINUOUS],
@@ -908,7 +965,7 @@ def validate_candles(
         timestamps=class_timestamps[SESSION_CLASS_CONTINUOUS],
         duplicate_timestamps=class_duplicates[SESSION_CLASS_CONTINUOUS],
         off_grid_timestamps=class_off_grid[SESSION_CLASS_CONTINUOUS],
-        observed_dates=sorted(class_observed_dates[SESSION_CLASS_CONTINUOUS]),
+        observed_dates=sorted(d.isoformat() for d in continuous_valid_slots_by_date),
         expected_missing_intervals=continuous_missing_intervals,
         coverage_status=continuous_coverage,
     )
@@ -921,26 +978,22 @@ def validate_candles(
         timestamps=class_timestamps[SESSION_CLASS_CLOSING_AUCTION],
         duplicate_timestamps=class_duplicates[SESSION_CLASS_CLOSING_AUCTION],
         off_grid_timestamps=class_off_grid[SESSION_CLASS_CLOSING_AUCTION],
-        observed_dates=sorted(class_observed_dates[SESSION_CLASS_CLOSING_AUCTION]),
+        observed_dates=sorted(d.isoformat() for d in cas_valid_slots_by_date),
         expected_missing_intervals=cas_missing_intervals,
         coverage_status=cas_coverage,
     )
     unclassified_report = _build_class_report(
         SESSION_CLASS_UNCLASSIFIED_EXTENDED,
-        indices=class_indices[SESSION_CLASS_UNCLASSIFIED_EXTENDED],
+        indices=unclassified_indices,
         rejected_indices=rejected_indices,
         zero_volume_count=class_zero_volume[SESSION_CLASS_UNCLASSIFIED_EXTENDED],
         ohlc_error_count=class_ohlc_errors[SESSION_CLASS_UNCLASSIFIED_EXTENDED],
         timestamps=class_timestamps[SESSION_CLASS_UNCLASSIFIED_EXTENDED],
         duplicate_timestamps=class_duplicates[SESSION_CLASS_UNCLASSIFIED_EXTENDED],
         off_grid_timestamps=class_off_grid[SESSION_CLASS_UNCLASSIFIED_EXTENDED],
-        observed_dates=sorted(class_observed_dates[SESSION_CLASS_UNCLASSIFIED_EXTENDED]),
+        observed_dates=sorted(unclassified_dates),
         expected_missing_intervals=(),
-        coverage_status=(
-            "NOT_APPLICABLE"
-            if not class_indices[SESSION_CLASS_UNCLASSIFIED_EXTENDED]
-            else "REJECTED"
-        ),
+        coverage_status=unclassified_coverage,
     )
 
     ordered_schedules = [schedules_by_date[d] for d in sorted(schedules_by_date)]
@@ -979,4 +1032,5 @@ def validate_candles(
         closing_auction_session=closing_auction_report,
         unclassified_extended_session=unclassified_report,
         closing_auction_missing_intervals=tuple(cas_missing_intervals),
+        ambiguous_cas_window_timestamps=tuple(ambiguous_cas_window),
     )

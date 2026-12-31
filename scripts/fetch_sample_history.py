@@ -370,6 +370,14 @@ def main(argv: Sequence[str] | None = None) -> int:
                     vr.closing_auction_session.expected_missing_intervals
                 ),
                 "unclassified_extended_records": vr.unclassified_extended_session.total_records,
+                "unclassified_extended_zero_volume_records": (
+                    vr.unclassified_extended_session.zero_volume_records
+                ),
+                "unclassified_extended_coverage_status": (
+                    vr.unclassified_extended_session.coverage_status
+                ),
+                "ambiguous_cas_window_count": len(vr.ambiguous_cas_window_timestamps),
+                "outside_session_count": len(vr.outside_session_timestamps),
                 "received_order": vr.received_order,
                 "sorted_for_validation": vr.sorted_for_validation,
                 "coverage_status": vr.coverage_status,

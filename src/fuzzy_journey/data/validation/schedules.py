@@ -1,11 +1,11 @@
-"""Versioned, date-effective NSE cash-equity session schedules (Phase 1 CAS Option A).
+"""Versioned, date-effective NSE cash-equity session schedules (Phase 1 CAS Option A v2).
 
 Official references:
-- Upstox dynamic BOD ``cas_eligible`` announcement:
+- Upstox dynamic BOD ``cas_eligible`` announcement (effective ``2026-08-03``):
   https://upstox.com/developer/api-documentation/announcements/closing-auction-session/
-- Upstox revised timings notice (pre- and post-2026-12-07 CAS schedules):
+- Upstox revised timings notice (pre- and post-``2026-12-07`` CAS schedules):
   https://upstox.com/announcements/revised-timings/
-- NSE Circular NSE/CMTR/77355 (dated 2026-11-06, effective 2026-12-07):
+- NSE Circular NSE/CMTR/77355 (dated ``2026-11-06``, effective ``2026-12-07``):
   https://bigul.co/pdf/NSE%20CMTR77355.pdf
 
 All ``*_start`` / ``*_end`` times below use **5-minute bar-start timestamps** in IST
@@ -14,6 +14,22 @@ All ``*_start`` / ``*_end`` times below use **5-minute bar-start timestamps** in
 - ``09:15..15:10`` covers wall-clock ``09:15-15:15 IST`` (72 bars).
 - ``15:15..15:30`` covers wall-clock ``15:15-15:35 IST`` (4 bar-start slots).
 - ``15:30..15:35`` covers wall-clock ``15:30-15:40 IST`` (2 bar-start slots).
+
+Historical honesty rule (v2):
+- Before ``2026-08-03``, CAS did not exist for any NSE cash equity; all dates
+  use ``nse_eq_pre_cas_v2`` (``09:15..15:25``, ``NOT_APPLICABLE``).
+- On or after ``2026-08-03``, a definitive CAS or non-CAS schedule is selected
+  **only** when eligibility is confirmed for that specific trading date
+  (``historical_cas_eligibility_confirmed=True`` or
+  ``cas_eligible_as_of_date == trading_date`` with a known boolean flag).
+- Otherwise (missing/malformed ``cas_eligible``, or a BOD snapshot from a
+  different date without historical confirmation), an unconfirmed schedule is
+  selected: only the unambiguous guaranteed-continuous window is classified as
+  ``continuous``, while the differing window (``15:15..15:30`` for
+  ``2026-08-03..2026-12-06``, ``15:30..15:35`` for ``>= 2026-12-07``) is left
+  in ``unclassified_extended`` and marked ``ambiguous_cas_window`` /
+  ``NOT_ASSESSED`` — never asserted as confirmed ``continuous`` or
+  ``closing_auction``.
 """
 
 from __future__ import annotations
@@ -21,16 +37,23 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date, time
 
-SESSION_CLASSIFICATION_VERSION = "1.0"
+SESSION_CLASSIFICATION_VERSION = "2.0"
+CAS_INITIAL_EFFECTIVE_DATE = date(2026, 8, 3)
 CAS_REVISED_EFFECTIVE_DATE = date(2026, 12, 7)
 
+SESSION_SCHEDULE_SOURCE_PRE_CAS = (
+    "NSE cash-equity regular continuous trading session prior to CAS launch on 2026-08-03 "
+    "(09:15-15:30 IST; 5m bar-start slots 09:15-15:25; "
+    "https://upstox.com/developer/api-documentation/announcements/closing-auction-session/)"
+)
 SESSION_SCHEDULE_SOURCE_NON_CAS = (
-    "NSE cash-equity regular continuous trading session (09:15-15:30 IST; "
-    "5m bar-start slots 09:15-15:25)"
+    "NSE cash-equity regular continuous trading session for confirmed non-CAS equities "
+    "(09:15-15:30 IST; 5m bar-start slots 09:15-15:25)"
 )
 SESSION_SCHEDULE_SOURCE_LEGACY_CAS = (
-    "Upstox revised-timings notice for pre-2026-12-07 CAS schedule "
+    "Upstox CAS notice and revised-timings notice for 2026-08-03 through 2026-12-06 "
     "(CTS until 15:15 IST, CAS 15:15-15:35 IST; "
+    "https://upstox.com/developer/api-documentation/announcements/closing-auction-session/ and "
     "https://upstox.com/announcements/revised-timings/)"
 )
 SESSION_SCHEDULE_SOURCE_REVISED_CAS = (
@@ -38,6 +61,16 @@ SESSION_SCHEDULE_SOURCE_REVISED_CAS = (
     "(CTS until 15:30 IST, CAS 15:30-15:40 IST; "
     "https://upstox.com/announcements/revised-timings/ and "
     "https://upstox.com/developer/api-documentation/announcements/closing-auction-session/)"
+)
+SESSION_SCHEDULE_SOURCE_UNCONFIRMED_LEGACY = (
+    "Conservative unconfirmed schedule for 2026-08-03 through 2026-12-06 "
+    "(historical CAS eligibility NOT_ASSESSED; 09:15-15:10 IST guaranteed continuous; "
+    "15:15-15:30 bar-start window held in unclassified_extended)"
+)
+SESSION_SCHEDULE_SOURCE_UNCONFIRMED_REVISED = (
+    "Conservative unconfirmed schedule effective 2026-12-07 "
+    "(historical CAS eligibility NOT_ASSESSED; 09:15-15:25 IST guaranteed continuous; "
+    "15:30-15:35 bar-start window held in unclassified_extended)"
 )
 SESSION_SCHEDULE_SOURCE_SPECIAL = (
     "Caller-supplied ExchangeCalendar.special_sessions override (explicit single window)"
@@ -57,12 +90,15 @@ class SessionSchedule:
     effective_from: date | None
     effective_to: date | None
     source: str
-    cas_applicability: str  # "non_cas", "cas_eligible", "unknown", or "special_override"
+    cas_applicability: str  # "pre_cas"|"non_cas"|"cas_eligible"|"unconfirmed"|"special_override"
     continuous_start: time
     continuous_end: time
     closing_auction_start: time | None = None
     closing_auction_end: time | None = None
     closing_auction_wall_window: str | None = None
+    ambiguous_window_start: time | None = None
+    ambiguous_window_end: time | None = None
+    ambiguous_wall_window: str | None = None
 
     def to_dict(self) -> dict[str, object]:
         """Serialize to a JSON-compatible dictionary."""
@@ -86,13 +122,35 @@ class SessionSchedule:
                 else None
             ),
             "closing_auction_wall_window": self.closing_auction_wall_window,
+            "ambiguous_window_start": (
+                self.ambiguous_window_start.isoformat(timespec="minutes")
+                if self.ambiguous_window_start
+                else None
+            ),
+            "ambiguous_window_end": (
+                self.ambiguous_window_end.isoformat(timespec="minutes")
+                if self.ambiguous_window_end
+                else None
+            ),
+            "ambiguous_wall_window": self.ambiguous_wall_window,
         }
 
 
-NSE_EQ_NON_CAS_V1 = SessionSchedule(
-    schedule_id="nse_eq_non_cas_v1",
+NSE_EQ_PRE_CAS_V2 = SessionSchedule(
+    schedule_id="nse_eq_pre_cas_v2",
     version=SESSION_CLASSIFICATION_VERSION,
     effective_from=None,
+    effective_to=date(2026, 8, 2),
+    source=SESSION_SCHEDULE_SOURCE_PRE_CAS,
+    cas_applicability="pre_cas",
+    continuous_start=time(9, 15),
+    continuous_end=time(15, 25),
+)
+
+NSE_EQ_NON_CAS_V1 = SessionSchedule(
+    schedule_id="nse_eq_non_cas_v2",
+    version=SESSION_CLASSIFICATION_VERSION,
+    effective_from=CAS_INITIAL_EFFECTIVE_DATE,
     effective_to=None,
     source=SESSION_SCHEDULE_SOURCE_NON_CAS,
     cas_applicability="non_cas",
@@ -101,9 +159,9 @@ NSE_EQ_NON_CAS_V1 = SessionSchedule(
 )
 
 NSE_EQ_CAS_PRE_2026_12_07_V1 = SessionSchedule(
-    schedule_id="nse_eq_cas_pre_2026_12_07_v1",
+    schedule_id="nse_eq_cas_2026_08_03_to_2026_12_06_v2",
     version=SESSION_CLASSIFICATION_VERSION,
-    effective_from=None,
+    effective_from=CAS_INITIAL_EFFECTIVE_DATE,
     effective_to=date(2026, 12, 6),
     source=SESSION_SCHEDULE_SOURCE_LEGACY_CAS,
     cas_applicability="cas_eligible",
@@ -115,7 +173,7 @@ NSE_EQ_CAS_PRE_2026_12_07_V1 = SessionSchedule(
 )
 
 NSE_EQ_CAS_FROM_2026_12_07_V1 = SessionSchedule(
-    schedule_id="nse_eq_cas_from_2026_12_07_v1",
+    schedule_id="nse_eq_cas_from_2026_12_07_v2",
     version=SESSION_CLASSIFICATION_VERSION,
     effective_from=CAS_REVISED_EFFECTIVE_DATE,
     effective_to=None,
@@ -128,18 +186,32 @@ NSE_EQ_CAS_FROM_2026_12_07_V1 = SessionSchedule(
     closing_auction_wall_window="15:30-15:40 IST",
 )
 
-NSE_EQ_UNKNOWN_CAS_V1 = SessionSchedule(
-    schedule_id="nse_eq_unknown_cas_v1",
+NSE_EQ_UNCONFIRMED_CAS_LEGACY_V2 = SessionSchedule(
+    schedule_id="nse_eq_unconfirmed_cas_2026_08_03_to_2026_12_06_v2",
     version=SESSION_CLASSIFICATION_VERSION,
-    effective_from=None,
+    effective_from=CAS_INITIAL_EFFECTIVE_DATE,
+    effective_to=date(2026, 12, 6),
+    source=SESSION_SCHEDULE_SOURCE_UNCONFIRMED_LEGACY,
+    cas_applicability="unconfirmed",
+    continuous_start=time(9, 15),
+    continuous_end=time(15, 10),
+    ambiguous_window_start=time(15, 15),
+    ambiguous_window_end=time(15, 30),
+    ambiguous_wall_window="15:15-15:35 IST",
+)
+
+NSE_EQ_UNCONFIRMED_CAS_REVISED_V2 = SessionSchedule(
+    schedule_id="nse_eq_unconfirmed_cas_from_2026_12_07_v2",
+    version=SESSION_CLASSIFICATION_VERSION,
+    effective_from=CAS_REVISED_EFFECTIVE_DATE,
     effective_to=None,
-    source=(
-        f"{SESSION_SCHEDULE_SOURCE_NON_CAS}; "
-        "CAS eligibility unknown/unconfirmed (15:30+ bars are not classified as closing_auction)"
-    ),
-    cas_applicability="unknown",
+    source=SESSION_SCHEDULE_SOURCE_UNCONFIRMED_REVISED,
+    cas_applicability="unconfirmed",
     continuous_start=time(9, 15),
     continuous_end=time(15, 25),
+    ambiguous_window_start=time(15, 30),
+    ambiguous_window_end=time(15, 35),
+    ambiguous_wall_window="15:30-15:40 IST",
 )
 
 
@@ -148,7 +220,9 @@ class ResolvedDaySchedule:
     """Resolved schedule and historical CAS-eligibility assessment for one date."""
 
     schedule: SessionSchedule
-    eligibility_status: str  # "CONFIRMED_ELIGIBLE", "CONFIRMED_NOT_ELIGIBLE", or "NOT_ASSESSED"
+    # "NOT_APPLICABLE" (< 2026-08-03), "CONFIRMED_ELIGIBLE", "CONFIRMED_NOT_ELIGIBLE",
+    # or "NOT_ASSESSED".
+    eligibility_status: str
 
 
 def resolve_session_schedule(
@@ -166,24 +240,32 @@ def resolve_session_schedule(
     Rules:
     - Explicit ``special_session_bounds`` take precedence as a single continuous
       window (no CAS inferred on exceptional sessions unless modeled separately).
-    - ``cas_eligible is None`` (missing or malformed in BOD JSON) NEVER enables
-      the ``closing_auction`` window: ``15:30+`` remains ``unclassified_extended``
-      and eligibility is marked ``NOT_ASSESSED``.
-    - ``cas_eligible is False`` uses ``nse_eq_non_cas_v1`` (``09:15-15:25``);
-      eligibility is ``CONFIRMED_NOT_ELIGIBLE`` only when confirmed historically
-      or when ``cas_eligible_as_of_date == trading_date``, otherwise ``NOT_ASSESSED``.
-    - ``cas_eligible is True`` selects ``nse_eq_cas_pre_2026_12_07_v1`` for dates
-      before ``2026-12-07`` and ``nse_eq_cas_from_2026_12_07_v1`` on/after
-      ``2026-12-07``; eligibility is ``CONFIRMED_ELIGIBLE`` only when confirmed
-      historically or when ``cas_eligible_as_of_date == trading_date``, otherwise
-      ``NOT_ASSESSED`` (so today's BOD snapshot is never silently assumed to prove
-      historical eligibility).
+    - Before ``2026-08-03`` (``CAS_INITIAL_EFFECTIVE_DATE``), CAS did not exist:
+      always returns ``NSE_EQ_PRE_CAS_V2`` with ``NOT_APPLICABLE``.
+    - From ``2026-08-03`` onward, a definitive CAS or non-CAS schedule is used
+      **only** when ``cas_eligible`` is a boolean AND eligibility is established
+      for ``trading_date`` (``historical_cas_eligibility_confirmed=True`` or
+      ``cas_eligible_as_of_date == trading_date``).
+    - Otherwise (``cas_eligible is None`` OR snapshot date differs from
+      ``trading_date`` without historical confirmation), returns the conservative
+      unconfirmed schedule where only the guaranteed-continuous window is
+      ``continuous`` and the differing window is held in
+      ``unclassified_extended`` (never asserted as ``continuous`` or
+      ``closing_auction``), with ``eligibility_status="NOT_ASSESSED"``.
     """
     if special_session_bounds is not None:
         start, end = special_session_bounds
+        if trading_date < CAS_INITIAL_EFFECTIVE_DATE:
+            special_status = "NOT_APPLICABLE"
+        elif cas_eligible is None:
+            special_status = "NOT_ASSESSED"
+        elif historical_cas_eligibility_confirmed or cas_eligible_as_of_date == trading_date:
+            special_status = "CONFIRMED_ELIGIBLE" if cas_eligible else "CONFIRMED_NOT_ELIGIBLE"
+        else:
+            special_status = "NOT_ASSESSED"
         return ResolvedDaySchedule(
             schedule=SessionSchedule(
-                schedule_id="special_session_override_v1",
+                schedule_id="special_session_override_v2",
                 version=SESSION_CLASSIFICATION_VERSION,
                 effective_from=trading_date,
                 effective_to=trading_date,
@@ -192,48 +274,34 @@ def resolve_session_schedule(
                 continuous_start=start,
                 continuous_end=end,
             ),
-            eligibility_status="NOT_ASSESSED"
-            if cas_eligible is None
-            else (
-                "CONFIRMED_ELIGIBLE"
-                if (
-                    cas_eligible
-                    and (
-                        historical_cas_eligibility_confirmed
-                        or cas_eligible_as_of_date == trading_date
-                    )
-                )
-                else (
-                    "CONFIRMED_NOT_ELIGIBLE"
-                    if (
-                        not cas_eligible
-                        and (
-                            historical_cas_eligibility_confirmed
-                            or cas_eligible_as_of_date == trading_date
-                        )
-                    )
-                    else "NOT_ASSESSED"
-                )
-            ),
+            eligibility_status=special_status,
         )
 
-    date_confirmed = historical_cas_eligibility_confirmed or (
-        cas_eligible_as_of_date is not None and cas_eligible_as_of_date == trading_date
-    )
-
-    if cas_eligible is None:
-        base = NSE_EQ_UNKNOWN_CAS_V1
-        status = "NOT_ASSESSED"
-    elif cas_eligible:
-        base = (
-            NSE_EQ_CAS_PRE_2026_12_07_V1
-            if trading_date < CAS_REVISED_EFFECTIVE_DATE
-            else NSE_EQ_CAS_FROM_2026_12_07_V1
-        )
-        status = "CONFIRMED_ELIGIBLE" if date_confirmed else "NOT_ASSESSED"
+    if trading_date < CAS_INITIAL_EFFECTIVE_DATE:
+        base = NSE_EQ_PRE_CAS_V2
+        status = "NOT_APPLICABLE"
     else:
-        base = NSE_EQ_NON_CAS_V1
-        status = "CONFIRMED_NOT_ELIGIBLE" if date_confirmed else "NOT_ASSESSED"
+        date_confirmed = cas_eligible is not None and (
+            historical_cas_eligibility_confirmed
+            or (cas_eligible_as_of_date is not None and cas_eligible_as_of_date == trading_date)
+        )
+        if not date_confirmed:
+            base = (
+                NSE_EQ_UNCONFIRMED_CAS_LEGACY_V2
+                if trading_date < CAS_REVISED_EFFECTIVE_DATE
+                else NSE_EQ_UNCONFIRMED_CAS_REVISED_V2
+            )
+            status = "NOT_ASSESSED"
+        elif cas_eligible:
+            base = (
+                NSE_EQ_CAS_PRE_2026_12_07_V1
+                if trading_date < CAS_REVISED_EFFECTIVE_DATE
+                else NSE_EQ_CAS_FROM_2026_12_07_V1
+            )
+            status = "CONFIRMED_ELIGIBLE"
+        else:
+            base = NSE_EQ_NON_CAS_V1
+            status = "CONFIRMED_NOT_ELIGIBLE"
 
     if continuous_start_override is not None or continuous_end_override is not None:
         base = SessionSchedule(
@@ -256,6 +324,9 @@ def resolve_session_schedule(
             closing_auction_start=base.closing_auction_start,
             closing_auction_end=base.closing_auction_end,
             closing_auction_wall_window=base.closing_auction_wall_window,
+            ambiguous_window_start=base.ambiguous_window_start,
+            ambiguous_window_end=base.ambiguous_window_end,
+            ambiguous_wall_window=base.ambiguous_wall_window,
         )
 
     return ResolvedDaySchedule(schedule=base, eligibility_status=status)
@@ -272,3 +343,12 @@ def classify_bar_time(bar_time: time, schedule: SessionSchedule) -> str:
     ):
         return SESSION_CLASS_CLOSING_AUCTION
     return SESSION_CLASS_UNCLASSIFIED_EXTENDED
+
+
+def is_ambiguous_cas_window_time(bar_time: time, schedule: SessionSchedule) -> bool:
+    """Return True when ``bar_time`` falls in an unconfirmed CAS-vs-non-CAS window."""
+    return (
+        schedule.ambiguous_window_start is not None
+        and schedule.ambiguous_window_end is not None
+        and schedule.ambiguous_window_start <= bar_time <= schedule.ambiguous_window_end
+    )

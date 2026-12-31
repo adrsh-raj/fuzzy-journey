@@ -10,11 +10,14 @@ from fuzzy_journey.data.validation.candles import (
     validate_candles,
 )
 from fuzzy_journey.data.validation.schedules import (
+    CAS_INITIAL_EFFECTIVE_DATE,
     CAS_REVISED_EFFECTIVE_DATE,
     NSE_EQ_CAS_FROM_2026_12_07_V1,
     NSE_EQ_CAS_PRE_2026_12_07_V1,
     NSE_EQ_NON_CAS_V1,
-    NSE_EQ_UNKNOWN_CAS_V1,
+    NSE_EQ_PRE_CAS_V2,
+    NSE_EQ_UNCONFIRMED_CAS_LEGACY_V2,
+    NSE_EQ_UNCONFIRMED_CAS_REVISED_V2,
     SESSION_CLASS_CLOSING_AUCTION,
     SESSION_CLASS_CONTINUOUS,
     SESSION_CLASS_UNCLASSIFIED_EXTENDED,
@@ -22,17 +25,21 @@ from fuzzy_journey.data.validation.schedules import (
     ResolvedDaySchedule,
     SessionSchedule,
     classify_bar_time,
+    is_ambiguous_cas_window_time,
     resolve_session_schedule,
 )
 
 __all__ = [
+    "CAS_INITIAL_EFFECTIVE_DATE",
     "CAS_REVISED_EFFECTIVE_DATE",
     "DEFAULT_SESSION_END",
     "DEFAULT_SESSION_START",
     "NSE_EQ_CAS_FROM_2026_12_07_V1",
     "NSE_EQ_CAS_PRE_2026_12_07_V1",
     "NSE_EQ_NON_CAS_V1",
-    "NSE_EQ_UNKNOWN_CAS_V1",
+    "NSE_EQ_PRE_CAS_V2",
+    "NSE_EQ_UNCONFIRMED_CAS_LEGACY_V2",
+    "NSE_EQ_UNCONFIRMED_CAS_REVISED_V2",
     "SESSION_CLASSIFICATION_VERSION",
     "SESSION_CLASS_CLOSING_AUCTION",
     "SESSION_CLASS_CONTINUOUS",
@@ -44,6 +51,7 @@ __all__ = [
     "ValidationIssue",
     "ValidationReport",
     "classify_bar_time",
+    "is_ambiguous_cas_window_time",
     "resolve_session_schedule",
     "validate_candles",
 ]
