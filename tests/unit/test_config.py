@@ -14,6 +14,7 @@ from fuzzy_journey.config import (
     Environment,
     SecretRedactingFilter,
     SecretValue,
+    discover_credential_env_vars,
     load_config,
     load_env_file,
     redact_secrets,
@@ -245,3 +246,76 @@ def test_secret_value_is_immutable() -> None:
         delattr(secret, "_value")
 
     assert secret.get_secret_value() == "immutable-demo-secret"
+
+
+@pytest.mark.unit
+def test_upstox_access_token_precedence_and_no_api_key_aliasing() -> None:
+    # API key and secret must NOT be treated as an OAuth access token.
+    without_token = load_config(
+        environ={
+            "FUZZY_JOURNEY_ENV": "research",
+            "FUZZY_JOURNEY_DATA_DIR": "./data",
+            "FUZZY_JOURNEY_MARKET_DATA_API_KEY": "api-key-only",
+            "FUZZY_JOURNEY_MARKET_DATA_API_SECRET": "api-secret-only",
+        }
+    )
+    assert without_token.upstox_access_token is None
+    assert without_token.safe_summary()["upstox_access_token_configured"] is False
+
+    # UPSTOX_ACCESS_TOKEN fallback works when namespaced var is absent.
+    fallback = load_config(
+        environ={
+            "FUZZY_JOURNEY_ENV": "research",
+            "FUZZY_JOURNEY_DATA_DIR": "./data",
+            "UPSTOX_ACCESS_TOKEN": "fallback-token",
+        }
+    )
+    assert fallback.upstox_access_token == SecretValue("fallback-token")
+    assert "fallback-token" not in f"{fallback!r} {fallback.safe_summary()}"
+    assert fallback.safe_summary()["upstox_access_token_configured"] is True
+
+    # FUZZY_JOURNEY_UPSTOX_ACCESS_TOKEN takes precedence over UPSTOX_ACCESS_TOKEN.
+    preferred = load_config(
+        environ={
+            "FUZZY_JOURNEY_ENV": "research",
+            "FUZZY_JOURNEY_DATA_DIR": "./data",
+            "UPSTOX_ACCESS_TOKEN": "fallback-token",
+            "FUZZY_JOURNEY_UPSTOX_ACCESS_TOKEN": "preferred-token",
+        }
+    )
+    assert preferred.upstox_access_token == SecretValue("preferred-token")
+    assert SecretValue("preferred-token") in preferred.secret_values()
+
+
+@pytest.mark.unit
+def test_discover_credential_env_vars_returns_names_and_bools_only() -> None:
+    found = discover_credential_env_vars(
+        environ={
+            "UPSTOX_ACCESS_TOKEN": "super-secret-value",
+            "FUZZY_JOURNEY_ENV": "research",
+            "MARKET_DATA_EMPTY": "   ",
+            "UNRELATED_VAR": "ignored",
+        }
+    )
+    assert found == {
+        "FUZZY_JOURNEY_ENV": True,
+        "MARKET_DATA_EMPTY": False,
+        "UPSTOX_ACCESS_TOKEN": True,
+    }
+    assert "super-secret-value" not in str(found)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "var_name",
+    ["FUZZY_JOURNEY_UPSTOX_BASE_URL", "FUZZY_JOURNEY_UPSTOX_INSTRUMENTS_URL"],
+)
+def test_upstox_urls_require_https(var_name: str) -> None:
+    with pytest.raises(ConfigurationError, match=var_name):
+        load_config(
+            environ={
+                "FUZZY_JOURNEY_ENV": "research",
+                "FUZZY_JOURNEY_DATA_DIR": "./data",
+                var_name: "http://api.upstox.com",
+            }
+        )

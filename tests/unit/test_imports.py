@@ -1,4 +1,4 @@
-"""Verify every Phase 0 package module imports cleanly."""
+"""Verify every Phase 1 package module imports cleanly and Phase 2+ stays placeholder."""
 
 from __future__ import annotations
 
@@ -12,6 +12,11 @@ PACKAGE_MODULES = (
     "fuzzy_journey",
     "fuzzy_journey.config",
     "fuzzy_journey.data",
+    "fuzzy_journey.data.models",
+    "fuzzy_journey.data.instruments",
+    "fuzzy_journey.data.providers",
+    "fuzzy_journey.data.validation",
+    "fuzzy_journey.data.ingestion",
     "fuzzy_journey.features",
     "fuzzy_journey.signals",
     "fuzzy_journey.backtest",
@@ -21,7 +26,6 @@ PACKAGE_MODULES = (
 )
 
 PLACEHOLDER_MODULES = (
-    "fuzzy_journey.data",
     "fuzzy_journey.features",
     "fuzzy_journey.signals",
     "fuzzy_journey.backtest",
@@ -50,4 +54,4 @@ def test_placeholder_modules_state_phase_0_status(module_name: str) -> None:
 @pytest.mark.unit
 def test_package_metadata() -> None:
     assert fuzzy_journey.__version__ == "0.1.0"
-    assert fuzzy_journey.PHASE == "phase-0-foundation"
+    assert fuzzy_journey.PHASE == "phase-1-data-source-foundation"
