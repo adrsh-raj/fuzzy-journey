@@ -1,6 +1,7 @@
-"""Environment-backed configuration loading and validation for Phase 0.
+"""Environment-backed configuration loading and validation.
 
-No broker, market-data API, or database connections are opened by this module.
+Supports Phase 0 safety invariants and Phase 1 Upstox read-only configuration.
+No network requests, broker logins, or database connections are opened here.
 Secret values are wrapped in :class:`SecretValue` so they do not appear in
 ``repr()``, ``str()``, validation errors, or safe log summaries.
 """
@@ -15,11 +16,18 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
+from urllib.parse import urlparse
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 REDACTED = "<REDACTED>"
 
+DEFAULT_UPSTOX_BASE_URL = "https://api.upstox.com"
+DEFAULT_UPSTOX_INSTRUMENTS_URL = (
+    "https://assets.upstox.com/market-quote/instruments/exchange/NSE.json.gz"
+)
+
 _ENV_KEY_PATTERN = re.compile(r"^[A-Z][A-Z0-9_]*$")
+_CREDENTIAL_NAME_PATTERN = re.compile(r"(UPSTOX|FUZZY_JOURNEY|MARKET_DATA)", re.IGNORECASE)
 _VALID_LOG_LEVELS = frozenset({"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"})
 _VALID_BAR_INTERVALS = frozenset({"5m"})
 _TRUE_VALUES = frozenset({"1", "true", "yes"})
@@ -32,6 +40,10 @@ _VAR_LOG_LEVEL = "FUZZY_JOURNEY_LOG_LEVEL"
 _VAR_TIMEZONE = "FUZZY_JOURNEY_TIMEZONE"
 _VAR_BAR_INTERVAL = "FUZZY_JOURNEY_BAR_INTERVAL"
 _VAR_LIVE_TRADING = "FUZZY_JOURNEY_LIVE_TRADING_ENABLED"
+_VAR_UPSTOX_BASE_URL = "FUZZY_JOURNEY_UPSTOX_BASE_URL"
+_VAR_UPSTOX_INSTRUMENTS_URL = "FUZZY_JOURNEY_UPSTOX_INSTRUMENTS_URL"
+_VAR_FUZZY_UPSTOX_ACCESS_TOKEN = "FUZZY_JOURNEY_UPSTOX_ACCESS_TOKEN"  # noqa: S105 - env var name
+_VAR_UPSTOX_ACCESS_TOKEN = "UPSTOX_ACCESS_TOKEN"  # noqa: S105 - env var name
 _VAR_MARKET_DATA_API_KEY = "FUZZY_JOURNEY_MARKET_DATA_API_KEY"
 _VAR_MARKET_DATA_API_SECRET = "FUZZY_JOURNEY_MARKET_DATA_API_SECRET"  # noqa: S105 - env var name
 _VAR_DATABASE_URL = "FUZZY_JOURNEY_DATABASE_URL"
@@ -134,9 +146,21 @@ class SecretRedactingFilter(logging.Filter):
         return True
 
 
+def discover_credential_env_vars(
+    environ: Mapping[str, str] | None = None,
+) -> dict[str, bool]:
+    """Return matching env var names and non-empty presence flags only (never values)."""
+    source = os.environ if environ is None else environ
+    return {
+        name: bool(source.get(name, "").strip())
+        for name in sorted(source)
+        if _CREDENTIAL_NAME_PATTERN.search(name)
+    }
+
+
 @dataclass(frozen=True)
 class AppConfig:
-    """Validated Phase 0 application configuration."""
+    """Validated application configuration."""
 
     env: Environment
     data_dir: Path
@@ -145,6 +169,9 @@ class AppConfig:
     timezone: str
     bar_interval: str
     live_trading_enabled: bool
+    upstox_base_url: str = DEFAULT_UPSTOX_BASE_URL
+    upstox_instruments_url: str = DEFAULT_UPSTOX_INSTRUMENTS_URL
+    upstox_access_token: SecretValue | None = field(default=None, repr=False)
     market_data_api_key: SecretValue | None = field(default=None, repr=False)
     market_data_api_secret: SecretValue | None = field(default=None, repr=False)
     database_url: SecretValue | None = field(default=None, repr=False)
@@ -154,6 +181,7 @@ class AppConfig:
         return tuple(
             secret
             for secret in (
+                self.upstox_access_token,
                 self.market_data_api_key,
                 self.market_data_api_secret,
                 self.database_url,
@@ -171,6 +199,9 @@ class AppConfig:
             "timezone": self.timezone,
             "bar_interval": self.bar_interval,
             "live_trading_enabled": self.live_trading_enabled,
+            "upstox_base_url": self.upstox_base_url,
+            "upstox_instruments_url": self.upstox_instruments_url,
+            "upstox_access_token_configured": self.upstox_access_token is not None,
             "market_data_api_key_configured": self.market_data_api_key is not None,
             "market_data_api_secret_configured": self.market_data_api_secret is not None,
             "database_url_configured": self.database_url is not None,
@@ -237,6 +268,14 @@ def _optional_secret(values: Mapping[str, str], var_name: str) -> SecretValue | 
     return SecretValue(stripped) if stripped else None
 
 
+def _validate_https_url(raw: str, var_name: str, errors: list[str]) -> str:
+    url = raw.strip().rstrip("/")
+    parsed = urlparse(url)
+    if parsed.scheme != "https" or not parsed.netloc:
+        errors.append(f"{var_name} must be a valid https:// URL.")
+    return url
+
+
 def load_config(
     environ: Mapping[str, str] | None = None,
     *,
@@ -246,6 +285,9 @@ def load_config(
 
     Explicit values in ``environ`` (defaulting to ``os.environ``) take precedence
     over entries read from ``env_file``. ``os.environ`` is never mutated.
+    ``FUZZY_JOURNEY_UPSTOX_ACCESS_TOKEN`` takes precedence over
+    ``UPSTOX_ACCESS_TOKEN``. API key and secret variables are never treated as
+    equivalent to an OAuth bearer access token.
     """
     merged: dict[str, str] = {}
     if env_file is not None:
@@ -305,9 +347,24 @@ def load_config(
             f"{_VAR_LIVE_TRADING} must be false; live execution is prohibited in this release."
         )
 
+    upstox_base_url = _validate_https_url(
+        merged.get(_VAR_UPSTOX_BASE_URL, DEFAULT_UPSTOX_BASE_URL),
+        _VAR_UPSTOX_BASE_URL,
+        errors,
+    )
+    upstox_instruments_url = _validate_https_url(
+        merged.get(_VAR_UPSTOX_INSTRUMENTS_URL, DEFAULT_UPSTOX_INSTRUMENTS_URL),
+        _VAR_UPSTOX_INSTRUMENTS_URL,
+        errors,
+    )
+
     if errors or env is None or data_dir is None or reports_dir is None or live_trading is None:
         details = "; ".join(errors)
         raise ConfigurationError(f"Invalid configuration: {details}")
+
+    upstox_access_token = _optional_secret(merged, _VAR_FUZZY_UPSTOX_ACCESS_TOKEN)
+    if upstox_access_token is None:
+        upstox_access_token = _optional_secret(merged, _VAR_UPSTOX_ACCESS_TOKEN)
 
     return AppConfig(
         env=env,
@@ -317,6 +374,9 @@ def load_config(
         timezone=timezone,
         bar_interval=bar_interval,
         live_trading_enabled=live_trading,
+        upstox_base_url=upstox_base_url,
+        upstox_instruments_url=upstox_instruments_url,
+        upstox_access_token=upstox_access_token,
         market_data_api_key=_optional_secret(merged, _VAR_MARKET_DATA_API_KEY),
         market_data_api_secret=_optional_secret(merged, _VAR_MARKET_DATA_API_SECRET),
         database_url=_optional_secret(merged, _VAR_DATABASE_URL),
