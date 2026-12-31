@@ -1,4 +1,4 @@
-"""Unit tests for Upstox BOD instrument master parsing and symbol resolution."""
+"""Unit tests for Upstox BOD instrument master parsing and symbol/key resolution."""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ from fuzzy_journey.data.instruments import (
     load_watchlist,
     parse_instrument_master,
     resolve_instrument,
+    resolve_instrument_by_key,
     resolve_watchlist,
 )
 from fuzzy_journey.data.models import InstrumentRecord
@@ -103,6 +104,36 @@ def test_parse_gzipped_instrument_master_filters_nse_eq_only() -> None:
     assert reliance.isin == "INE002A01018"
     assert reliance.tick_size == 5.0
     assert reliance.lot_size == 1
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "bad_key",
+    [
+        "",
+        "NSE_FO|12345",
+        "NSE_INDEX|Nifty 50",
+        "BSE_EQ|INE002A01018",
+        "NSE_EQ|BAD",
+        "NSE_EQ|INE000X00001",  # Debt instrument sharing NSE_EQ| prefix, not EQ.
+        "NSE_EQ|INE999A99999",  # Valid format but absent from master.
+    ],
+)
+def test_resolve_instrument_by_key_rejects_non_eq_unknown_and_malformed_keys(
+    bad_key: str,
+) -> None:
+    raw = json.dumps(SAMPLE_RECORDS).encode("utf-8")
+    records, _ = parse_instrument_master(
+        raw,
+        source_url="https://assets.upstox.com/market-quote/instruments/exchange/NSE.json.gz",
+        downloaded_at="2026-12-31T14:00:00+00:00",
+        is_gzipped=False,
+    )
+    with pytest.raises(InstrumentResolutionError):
+        resolve_instrument_by_key(bad_key, records)
+
+    resolved = resolve_instrument_by_key("NSE_EQ|INE002A01018", records)
+    assert resolved.trading_symbol == "RELIANCE"
 
 
 @pytest.mark.unit

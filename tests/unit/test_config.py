@@ -1,4 +1,4 @@
-"""Unit tests for Phase 0 configuration loading, validation, and redaction."""
+"""Unit tests for configuration loading, URL pinning, tokens, and secret redaction."""
 
 from __future__ import annotations
 
@@ -10,6 +10,8 @@ from pathlib import Path
 import pytest
 
 from fuzzy_journey.config import (
+    DEFAULT_UPSTOX_INSTRUMENTS_URL,
+    OFFICIAL_UPSTOX_API_ORIGIN,
     ConfigurationError,
     Environment,
     SecretRedactingFilter,
@@ -18,6 +20,8 @@ from fuzzy_journey.config import (
     load_config,
     load_env_file,
     redact_secrets,
+    validate_upstox_base_url,
+    validate_upstox_instruments_url,
 )
 
 
@@ -37,6 +41,10 @@ def test_load_config_minimal_required_defaults() -> None:
     assert config.timezone == "Asia/Kolkata"
     assert config.bar_interval == "5m"
     assert config.live_trading_enabled is False
+    assert config.upstox_base_url == OFFICIAL_UPSTOX_API_ORIGIN
+    assert config.upstox_instruments_url == DEFAULT_UPSTOX_INSTRUMENTS_URL
+    assert config.upstox_access_token is None
+    assert config.upstox_token_source is None
     assert config.market_data_api_key is None
     assert config.market_data_api_secret is None
     assert config.database_url is None
@@ -95,6 +103,51 @@ def test_load_config_rejects_invalid_optional_values(var_name: str, bad_value: s
     }
     with pytest.raises(ConfigurationError, match=var_name):
         load_config(environ=env)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "bad_url",
+    [
+        "http://api.upstox.com",
+        "https://attacker.example",
+        "https://api.upstox.com.attacker.example",
+        "https://api.upstox.com@attacker.example",
+        "https://user:pass@api.upstox.com",
+        "https://api.upstox.com:8443",
+        "https://api.upstox.com:443",
+        "https://api.upstox.com/v2",
+        "https://api.upstox.com?x=1",
+        "https://api.upstox.com?",
+        "https://api.upstox.com#frag",
+        "https://api.upstox.com#",
+    ],
+)
+def test_upstox_base_url_pinning_rejects_untrusted_urls(bad_url: str) -> None:
+    with pytest.raises(ValueError):
+        validate_upstox_base_url(bad_url)
+    with pytest.raises(ConfigurationError, match="FUZZY_JOURNEY_UPSTOX_BASE_URL"):
+        load_config(
+            environ={
+                "FUZZY_JOURNEY_ENV": "research",
+                "FUZZY_JOURNEY_DATA_DIR": "./data",
+                "FUZZY_JOURNEY_UPSTOX_BASE_URL": bad_url,
+            }
+        )
+
+
+@pytest.mark.unit
+def test_upstox_official_urls_accepted() -> None:
+    assert validate_upstox_base_url("https://api.upstox.com") == OFFICIAL_UPSTOX_API_ORIGIN
+    assert validate_upstox_base_url("https://api.upstox.com/") == OFFICIAL_UPSTOX_API_ORIGIN
+    assert (
+        validate_upstox_instruments_url(DEFAULT_UPSTOX_INSTRUMENTS_URL)
+        == DEFAULT_UPSTOX_INSTRUMENTS_URL
+    )
+    with pytest.raises(ValueError):
+        validate_upstox_instruments_url("https://attacker.example/NSE.json.gz")
+    with pytest.raises(ValueError):
+        validate_upstox_instruments_url(f"{DEFAULT_UPSTOX_INSTRUMENTS_URL}?cache=1")
 
 
 @pytest.mark.unit
@@ -249,8 +302,8 @@ def test_secret_value_is_immutable() -> None:
 
 
 @pytest.mark.unit
-def test_upstox_access_token_precedence_and_no_api_key_aliasing() -> None:
-    # API key and secret must NOT be treated as an OAuth access token.
+def test_upstox_bearer_token_aliases_precedence_and_conflict_handling() -> None:
+    # API key and secret must NOT be treated as Bearer tokens.
     without_token = load_config(
         environ={
             "FUZZY_JOURNEY_ENV": "research",
@@ -260,38 +313,61 @@ def test_upstox_access_token_precedence_and_no_api_key_aliasing() -> None:
         }
     )
     assert without_token.upstox_access_token is None
+    assert without_token.upstox_token_source is None
     assert without_token.safe_summary()["upstox_access_token_configured"] is False
 
-    # UPSTOX_ACCESS_TOKEN fallback works when namespaced var is absent.
-    fallback = load_config(
-        environ={
-            "FUZZY_JOURNEY_ENV": "research",
-            "FUZZY_JOURNEY_DATA_DIR": "./data",
-            "UPSTOX_ACCESS_TOKEN": "fallback-token",
-        }
-    )
-    assert fallback.upstox_access_token == SecretValue("fallback-token")
-    assert "fallback-token" not in f"{fallback!r} {fallback.safe_summary()}"
-    assert fallback.safe_summary()["upstox_access_token_configured"] is True
+    # Analytics token aliases work as read-only Bearer tokens.
+    for var_name in (
+        "FUZZY_JOURNEY_UPSTOX_ACCESS_TOKEN",
+        "UPSTOX_ACCESS_TOKEN",
+        "FUZZY_JOURNEY_UPSTOX_ANALYTICS_TOKEN",
+        "UPSTOX_ANALYTICS_TOKEN",
+    ):
+        cfg = load_config(
+            environ={
+                "FUZZY_JOURNEY_ENV": "research",
+                "FUZZY_JOURNEY_DATA_DIR": "./data",
+                var_name: "dummy-valid-token",
+            }
+        )
+        assert cfg.upstox_access_token == SecretValue("dummy-valid-token")
+        assert cfg.upstox_token_source == var_name
+        assert "dummy-valid-token" not in f"{cfg!r} {cfg.safe_summary()}"
+        assert cfg.safe_summary()["upstox_access_token_configured"] is True
 
-    # FUZZY_JOURNEY_UPSTOX_ACCESS_TOKEN takes precedence over UPSTOX_ACCESS_TOKEN.
-    preferred = load_config(
+    # Identical value across two aliases succeeds with deterministic precedence.
+    same = load_config(
         environ={
             "FUZZY_JOURNEY_ENV": "research",
             "FUZZY_JOURNEY_DATA_DIR": "./data",
-            "UPSTOX_ACCESS_TOKEN": "fallback-token",
-            "FUZZY_JOURNEY_UPSTOX_ACCESS_TOKEN": "preferred-token",
+            "UPSTOX_ANALYTICS_TOKEN": "same-token",
+            "FUZZY_JOURNEY_UPSTOX_ACCESS_TOKEN": "same-token",
         }
     )
-    assert preferred.upstox_access_token == SecretValue("preferred-token")
-    assert SecretValue("preferred-token") in preferred.secret_values()
+    assert same.upstox_token_source == "FUZZY_JOURNEY_UPSTOX_ACCESS_TOKEN"
+
+    # Conflicting values across aliases fail loudly without leaking token values.
+    with pytest.raises(ConfigurationError) as exc_info:
+        load_config(
+            environ={
+                "FUZZY_JOURNEY_ENV": "research",
+                "FUZZY_JOURNEY_DATA_DIR": "./data",
+                "UPSTOX_ACCESS_TOKEN": "secret-alpha",
+                "UPSTOX_ANALYTICS_TOKEN": "secret-beta",
+            }
+        )
+    message = str(exc_info.value)
+    assert "UPSTOX_ACCESS_TOKEN" in message
+    assert "UPSTOX_ANALYTICS_TOKEN" in message
+    assert "secret-alpha" not in message
+    assert "secret-beta" not in message
 
 
 @pytest.mark.unit
 def test_discover_credential_env_vars_returns_names_and_bools_only() -> None:
     found = discover_credential_env_vars(
         environ={
-            "UPSTOX_ACCESS_TOKEN": "super-secret-value",
+            "UPSTOX_ANALYTICS_TOKEN": "super-secret-value",
             "FUZZY_JOURNEY_ENV": "research",
             "MARKET_DATA_EMPTY": "   ",
             "UNRELATED_VAR": "ignored",
@@ -300,22 +376,6 @@ def test_discover_credential_env_vars_returns_names_and_bools_only() -> None:
     assert found == {
         "FUZZY_JOURNEY_ENV": True,
         "MARKET_DATA_EMPTY": False,
-        "UPSTOX_ACCESS_TOKEN": True,
+        "UPSTOX_ANALYTICS_TOKEN": True,
     }
     assert "super-secret-value" not in str(found)
-
-
-@pytest.mark.unit
-@pytest.mark.parametrize(
-    "var_name",
-    ["FUZZY_JOURNEY_UPSTOX_BASE_URL", "FUZZY_JOURNEY_UPSTOX_INSTRUMENTS_URL"],
-)
-def test_upstox_urls_require_https(var_name: str) -> None:
-    with pytest.raises(ConfigurationError, match=var_name):
-        load_config(
-            environ={
-                "FUZZY_JOURNEY_ENV": "research",
-                "FUZZY_JOURNEY_DATA_DIR": "./data",
-                var_name: "http://api.upstox.com",
-            }
-        )

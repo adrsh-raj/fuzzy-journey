@@ -42,20 +42,27 @@ Copy the placeholder template to a local, gitignored `.env` file (or export vari
 
 ```bash
 cp .env.example .env
+chmod 600 .env
 ```
+
+`scripts/fetch_sample_history.py` **automatically loads `./.env` when present** (unless `--env-file <path>` is explicitly passed). OS environment variables always override values in `.env`. A missing `.env` does **not** break CI or shell-configured runs.
 
 Key Phase 1 variables:
 
-- `FUZZY_JOURNEY_ENV` (required): `development`, `research`, `paper`, or `test`
-- `FUZZY_JOURNEY_DATA_DIR` (required): local gitignored output directory (default `./data`)
+- `FUZZY_JOURNEY_ENV` (required for historical fetches): `development`, `research`, `paper`, or `test`
+- `FUZZY_JOURNEY_DATA_DIR` (required for historical fetches): output root directory used automatically unless overridden by `--output-dir`
 - `FUZZY_JOURNEY_BAR_INTERVAL` (optional, default `5m`): only `5m` is accepted in Phase 1
 - `FUZZY_JOURNEY_TIMEZONE` (optional, default `Asia/Kolkata`)
 - `FUZZY_JOURNEY_LIVE_TRADING_ENABLED` (optional, default `false`): must remain `false`
-- `FUZZY_JOURNEY_UPSTOX_BASE_URL` (optional, default `https://api.upstox.com`; HTTPS required)
-- `FUZZY_JOURNEY_UPSTOX_INSTRUMENTS_URL` (optional, default `https://assets.upstox.com/market-quote/instruments/exchange/NSE.json.gz`; HTTPS required)
-- `FUZZY_JOURNEY_UPSTOX_ACCESS_TOKEN` or `UPSTOX_ACCESS_TOKEN` (optional for tests/instruments-only; **required** for local Historical Candle V3 fetches). Note: API key/secret variables are **not** bearer access tokens.
+- `FUZZY_JOURNEY_UPSTOX_BASE_URL` (optional, default & **strictly pinned** to `https://api.upstox.com`)
+- `FUZZY_JOURNEY_UPSTOX_INSTRUMENTS_URL` (optional, pinned to official Upstox `NSE.json.gz` or `complete.json.gz`)
+- Bearer token (optional for tests/`--instruments-only`; **required** for Historical Candle V3 fetches). Set **only one** value across aliases (conflicts raise `ConfigurationError`):
+  1. `FUZZY_JOURNEY_UPSTOX_ACCESS_TOKEN`
+  2. `UPSTOX_ACCESS_TOKEN`
+  3. `FUZZY_JOURNEY_UPSTOX_ANALYTICS_TOKEN` (read-only, 1-year validity)
+  4. `UPSTOX_ANALYTICS_TOKEN` (read-only, 1-year validity)
 
-Never commit `.env`, real tokens, or files under `data/`.
+API key/secret variables are **not** Bearer tokens. Never commit `.env`, real tokens, or files under `data/`.
 
 ## 4. Run Local Quality Checks (No Credentials Needed)
 
@@ -74,16 +81,20 @@ uv run --no-sync pytest -v
 uv run --no-sync python scripts/fetch_sample_history.py --instruments-only
 ```
 
-Writes raw gzip JSON under `data/raw/upstox/instruments/` and a SHA256 manifest under `data/manifests/`, then prints resolution status for every symbol in `configs/instruments.yaml`.
+Output directory resolution: explicit `--output-dir` > `FUZZY_JOURNEY_DATA_DIR` > `./data` fallback (public `--instruments-only` only when required app config vars are unset).
 
 ### Authenticated 5m Historical Smoke Test (Local Only)
 
-Requires `FUZZY_JOURNEY_UPSTOX_ACCESS_TOKEN` or `UPSTOX_ACCESS_TOKEN` in your local environment (or local `.env`):
+Safely export your token in your own terminal without echoing it (never paste tokens into chat or commit them):
 
 ```bash
-export FUZZY_JOURNEY_ENV=research
-export FUZZY_JOURNEY_DATA_DIR=./data
-# Ensure UPSTOX_ACCESS_TOKEN or FUZZY_JOURNEY_UPSTOX_ACCESS_TOKEN is already set locally
+# Option 1: export read-only Analytics Token (no echo)
+read -rsp "Paste Upstox Analytics Token: " UPSTOX_ANALYTICS_TOKEN && echo && export UPSTOX_ANALYTICS_TOKEN
+
+# Option 2: store in local gitignored .env (chmod 600 .env); CLI auto-loads ./.env
+#   FUZZY_JOURNEY_ENV=research
+#   FUZZY_JOURNEY_DATA_DIR=./data
+#   UPSTOX_ANALYTICS_TOKEN=<your-token>
 
 uv run --no-sync python scripts/fetch_sample_history.py \
   --symbol RELIANCE \
@@ -93,10 +104,15 @@ uv run --no-sync python scripts/fetch_sample_history.py \
   --smoke-test
 ```
 
-The command prints HTTP status, record count, validation summary, SHA256 checksum, and output file paths—never Authorization headers or bearer tokens.
+Direct `--instrument-key` is also supported, **but** is still validated against the official `NSE_EQ`/`EQ`/`NSE` instrument master (non-equity, unknown, and malformed keys are rejected).
+
+The command prints HTTP status, record counts, `coverage_status`, validation summary, `output_dir_source`, `token_source` (variable name only), SHA256 checksum, and file paths—never Authorization headers or tokens.
 
 ## 6. Troubleshooting
 
-- **Missing access token (`status: NOT_VERIFIED`):** The CLI stops before making any HTTP call and lists only matching env var names (never values). Export a valid OAuth bearer token into `FUZZY_JOURNEY_UPSTOX_ACCESS_TOKEN` or `UPSTOX_ACCESS_TOKEN` in the terminal running the command.
+- **Missing token (`status: NOT_VERIFIED`):** Stops before any HTTP call and lists expected env var names and visible matching names (never values).
+- **Conflicting tokens:** Raised when two aliases hold different non-empty values; unset the stale alias.
+- **Empty sample (`NO_DATA`):** HTTP `200` with `candles: []` is saved verbatim for audit, fails validation, and exits with code `1`.
+- **Malformed `.env`:** Fails loudly (exit `2`) without printing raw line contents.
 - **`ZoneInfoNotFoundError` for `Asia/Kolkata`:** Minimal Linux containers without system timezone data require OS `tzdata`.
-- **Upstox HTTP `401` / `403`:** `401` indicates an expired/invalid bearer token; `403` indicates insufficient API entitlement. Phase 1 stops immediately without retrying or running OAuth login/refresh.
+- **Upstox HTTP `401` / `403` / `429`:** `401`/`403` stop immediately. `429` honors RFC 9110 `Retry-After` (never retries early; stops with `RateLimitError` if requested delay exceeds the ceiling).

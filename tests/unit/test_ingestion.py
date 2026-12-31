@@ -1,14 +1,38 @@
-"""Unit tests for raw artifact persistence, SHA256 checksums, and manifests."""
+"""Unit tests for raw artifact persistence, SHA256 checksums, empty responses, and manifests."""
 
 from __future__ import annotations
 
 import hashlib
+from datetime import date
 from pathlib import Path
 
+import httpx
 import pytest
 
-from fuzzy_journey.data.ingestion import build_manifest, compute_sha256, save_raw_bytes
+from fuzzy_journey.config import SecretValue
+from fuzzy_journey.data.ingestion import (
+    build_manifest,
+    compute_sha256,
+    fetch_and_persist_sample_history,
+    save_raw_bytes,
+)
+from fuzzy_journey.data.models import InstrumentRecord
 from fuzzy_journey.data.providers import UpstoxProvider
+
+RELIANCE = InstrumentRecord(
+    trading_symbol="RELIANCE",
+    name="RELIANCE INDUSTRIES LTD",
+    isin="INE002A01018",
+    instrument_key="NSE_EQ|INE002A01018",
+    exchange="NSE",
+    segment="NSE_EQ",
+    instrument_type="EQ",
+    tick_size=10.0,
+    lot_size=1,
+    exchange_token="2885",
+    source="https://assets.upstox.com/market-quote/instruments/exchange/NSE.json.gz",
+    downloaded_at="2026-12-31T14:00:00+00:00",
+)
 
 
 @pytest.mark.unit
@@ -62,3 +86,35 @@ def test_save_raw_bytes_and_manifest_contain_required_fields_and_no_secrets(
     assert data["corporate_action_adjustment_status"] == "unconfirmed"
     assert "token" not in str(data).lower()
     assert "authorization" not in str(data).lower()
+
+
+@pytest.mark.unit
+def test_empty_historical_response_is_preserved_for_audit_but_fails_validation(
+    tmp_path: Path,
+) -> None:
+    empty_body = b'{"status":"success","data":{"candles":[]}}'
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=empty_body)
+
+    with UpstoxProvider(
+        access_token=SecretValue("dummy-only-token"),
+        transport=httpx.MockTransport(handler),
+    ) as provider:
+        result = fetch_and_persist_sample_history(
+            provider,
+            instrument_key=RELIANCE.instrument_key,
+            symbol=RELIANCE.trading_symbol,
+            interval="5m",
+            from_date=date(2026, 12, 1),
+            to_date=date(2026, 12, 2),
+            output_dir=tmp_path,
+            instruments=[RELIANCE],
+        )
+
+    assert result.raw_path.read_bytes() == empty_body
+    assert result.manifest.record_count == 0
+    assert result.manifest.sha256 == compute_sha256(empty_body)
+    assert result.validation_report.is_valid is False
+    assert result.validation_report.coverage_status == "NO_DATA"
+    assert any(issue.code == "NO_DATA" for issue in result.validation_report.issues)
