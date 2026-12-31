@@ -1,0 +1,445 @@
+"""Upstox API v3 read-only provider adapter (instruments BOD JSON + historical candles).
+
+Verified API contract (Phase 1):
+- Historical Candle V3:
+  GET /v3/historical-candle/{instrument_key}/{unit}/{interval}/{to_date}/{from_date}
+  Initial Phase 1 scope uses unit='minutes' and interval='5' (5m).
+- Authentication: Authorization: Bearer <ACCESS_TOKEN> (never logged or exposed).
+- Minute historical availability starts January 2022.
+- Maximum retrieval window for 1-15 minute intervals is 1 month per request.
+- Documented rate limits: 50 req/s, 500 req/min, 2000 req/30 min.
+- BOD NSE Instrument Master (public JSON.gz):
+  https://assets.upstox.com/market-quote/instruments/exchange/NSE.json.gz
+- Corporate-action adjustment policy for /v3/historical-candle is recorded as
+  'unconfirmed' until verified against known split/bonus ex-dates.
+"""
+
+from __future__ import annotations
+
+import calendar
+import json
+import math
+import time
+from collections.abc import Callable, Mapping, Sequence
+from datetime import UTC, date, datetime
+from types import TracebackType
+from urllib.parse import quote, urlparse
+
+import httpx
+
+from fuzzy_journey.config.settings import (
+    DEFAULT_UPSTOX_BASE_URL,
+    DEFAULT_UPSTOX_INSTRUMENTS_URL,
+    SecretValue,
+    redact_secrets,
+)
+from fuzzy_journey.data.instruments.master import (
+    parse_instrument_master,
+    resolve_instrument,
+)
+from fuzzy_journey.data.models import (
+    CandleRecord,
+    HistoricalFetchResult,
+    InstrumentFetchResult,
+    InstrumentRecord,
+    ProviderMetadata,
+)
+from fuzzy_journey.data.providers.base import (
+    AuthenticationError,
+    PermissionDeniedError,
+    ProviderContractError,
+    RateLimitError,
+    TransientProviderError,
+)
+
+UPSTOX_PROVIDER_NAME = "upstox"
+UPSTOX_API_VERSION = "v3"
+UPSTOX_EXCHANGE_TIMEZONE = "Asia/Kolkata"
+UPSTOX_HISTORICAL_ENDPOINT_TEMPLATE = (
+    "/v3/historical-candle/{instrument_key}/minutes/{interval}/{to_date}/{from_date}"
+)
+UPSTOX_MIN_MINUTE_HISTORY_DATE = date(2022, 1, 1)
+UPSTOX_RATE_LIMITS: dict[str, int] = {
+    "requests_per_second": 50,
+    "requests_per_minute": 500,
+    "requests_per_30_minutes": 2000,
+}
+UPSTOX_ADJUSTMENT_STATUS = "unconfirmed"
+
+DEFAULT_TIMEOUT = httpx.Timeout(connect=5.0, read=20.0, write=10.0, pool=5.0)
+
+
+def _add_one_calendar_month(value: date) -> date:
+    year = value.year + (1 if value.month == 12 else 0)
+    month = 1 if value.month == 12 else value.month + 1
+    last_day = calendar.monthrange(year, month)[1]
+    return date(year, month, min(value.day, last_day))
+
+
+def validate_historical_request(
+    *,
+    instrument_key: str,
+    interval: str,
+    from_date: date,
+    to_date: date,
+) -> tuple[str, str]:
+    """Validate Phase 1 Upstox V3 historical request parameters.
+
+    Returns ``(unit, interval_value)`` for the V3 path template.
+    """
+    key = instrument_key.strip()
+    if not key:
+        raise ProviderContractError("instrument_key must not be empty.")
+    if interval.strip() != "5m":
+        raise ProviderContractError("Only interval '5m' is supported in Phase 1.")
+    if from_date > to_date:
+        raise ProviderContractError(
+            f"from_date ({from_date.isoformat()}) exceeds to_date ({to_date.isoformat()})."
+        )
+    if from_date < UPSTOX_MIN_MINUTE_HISTORY_DATE:
+        raise ProviderContractError(
+            f"Upstox minute historical data starts {UPSTOX_MIN_MINUTE_HISTORY_DATE.isoformat()}."
+        )
+    if to_date >= _add_one_calendar_month(from_date):
+        raise ProviderContractError(
+            "Upstox 5-minute requests are limited to a maximum one-month window per request."
+        )
+    return "minutes", "5"
+
+
+def _extract_safe_error_summary(response: httpx.Response, secret: SecretValue | None) -> str:
+    """Extract documented Upstox errorCode/message safely without headers or tokens."""
+    detail = ""
+    try:
+        payload = response.json()
+    except ValueError:
+        payload = None
+
+    if isinstance(payload, Mapping):
+        errors = payload.get("errors")
+        if isinstance(errors, list) and errors:
+            parts: list[str] = []
+            for err in errors[:3]:
+                if isinstance(err, Mapping):
+                    code = err.get("errorCode") or err.get("error_code")
+                    msg = err.get("message")
+                    if isinstance(code, str) and isinstance(msg, str):
+                        parts.append(f"{code}: {msg}")
+                    elif isinstance(code, str):
+                        parts.append(code)
+                    elif isinstance(msg, str):
+                        parts.append(msg)
+            detail = "; ".join(parts)
+
+    summary = f"HTTP {response.status_code}"
+    if detail:
+        summary = f"{summary} ({detail[:200]})"
+    return redact_secrets(summary, [secret])
+
+
+def _parse_retry_after(header_value: str | None, *, max_wait: float) -> float | None:
+    if header_value is None:
+        return None
+    raw = header_value.strip()
+    if not raw:
+        return None
+    try:
+        seconds = float(raw)
+    except ValueError:
+        return None
+    if not math.isfinite(seconds) or seconds < 0:
+        return None
+    return min(seconds, max_wait)
+
+
+def _require_number(value: object, *, field_name: str, row_index: int) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ProviderContractError(
+            f"Candle row {row_index} field '{field_name}' must be a number."
+        )
+    return float(value)
+
+
+def _require_int(value: object, *, field_name: str, row_index: int) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ProviderContractError(
+            f"Candle row {row_index} field '{field_name}' must be an integer."
+        )
+    return value
+
+
+def parse_historical_response(raw_body: bytes) -> tuple[tuple[CandleRecord, ...], tuple[str, ...]]:
+    """Parse an Upstox V3 historical candle JSON body preserving received order.
+
+    Returns ``(candles, raw_timestamp_strings)``.
+    """
+    try:
+        payload = json.loads(raw_body.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ProviderContractError(f"Malformed historical JSON response: {exc}") from exc
+
+    if not isinstance(payload, Mapping):
+        raise ProviderContractError("Historical response root must be a JSON object.")
+    if payload.get("status") != "success":
+        raise ProviderContractError("Historical response status is not 'success'.")
+
+    data = payload.get("data")
+    if not isinstance(data, Mapping):
+        raise ProviderContractError("Historical response missing 'data' object.")
+    raw_candles = data.get("candles")
+    if not isinstance(raw_candles, list):
+        raise ProviderContractError("Historical response missing 'data.candles' array.")
+
+    candles: list[CandleRecord] = []
+    raw_timestamps: list[str] = []
+    for index, row in enumerate(raw_candles):
+        if not isinstance(row, list) or len(row) < 6:
+            raise ProviderContractError(
+                f"Candle row {index} must be an array with at least 6 elements."
+            )
+        raw_ts = row[0]
+        if not isinstance(raw_ts, str) or not raw_ts.strip():
+            raise ProviderContractError(f"Candle row {index} timestamp must be a non-empty string.")
+        try:
+            parsed_ts = datetime.fromisoformat(raw_ts.strip())
+        except ValueError as exc:
+            raise ProviderContractError(
+                f"Candle row {index} has unparseable ISO timestamp."
+            ) from exc
+
+        open_interest: int | None = None
+        if len(row) >= 7 and row[6] is not None:
+            open_interest = _require_int(row[6], field_name="open_interest", row_index=index)
+
+        raw_timestamps.append(raw_ts.strip())
+        candles.append(
+            CandleRecord(
+                timestamp=parsed_ts,
+                open=_require_number(row[1], field_name="open", row_index=index),
+                high=_require_number(row[2], field_name="high", row_index=index),
+                low=_require_number(row[3], field_name="low", row_index=index),
+                close=_require_number(row[4], field_name="close", row_index=index),
+                volume=_require_int(row[5], field_name="volume", row_index=index),
+                open_interest=open_interest,
+            )
+        )
+
+    return tuple(candles), tuple(raw_timestamps)
+
+
+def _validate_https(url: str, *, label: str) -> str:
+    cleaned = url.strip().rstrip("/")
+    parsed = urlparse(cleaned)
+    if parsed.scheme != "https" or not parsed.netloc:
+        raise ProviderContractError(f"{label} must be a valid https:// URL.")
+    return cleaned
+
+
+class UpstoxProvider:
+    """Read-only Upstox API v3 provider adapter with bounded retries and safe errors."""
+
+    def __init__(
+        self,
+        *,
+        access_token: SecretValue | None = None,
+        base_url: str = DEFAULT_UPSTOX_BASE_URL,
+        instruments_url: str = DEFAULT_UPSTOX_INSTRUMENTS_URL,
+        timeout: httpx.Timeout = DEFAULT_TIMEOUT,
+        max_retries: int = 3,
+        backoff_base_seconds: float = 0.5,
+        max_retry_after_seconds: float = 60.0,
+        transport: httpx.BaseTransport | None = None,
+        sleep_fn: Callable[[float], None] = time.sleep,
+    ) -> None:
+        if max_retries < 0:
+            raise ProviderContractError("max_retries must be non-negative.")
+        self._access_token = access_token
+        self._base_url = _validate_https(base_url, label="base_url")
+        self._instruments_url = _validate_https(instruments_url, label="instruments_url")
+        self._max_retries = max_retries
+        self._backoff_base = max(0.0, backoff_base_seconds)
+        self._max_retry_after = max(0.0, max_retry_after_seconds)
+        self._sleep = sleep_fn
+        # follow_redirects=False guarantees Authorization headers never follow redirects.
+        self._client = httpx.Client(
+            timeout=timeout,
+            follow_redirects=False,
+            transport=transport,
+        )
+
+    def __repr__(self) -> str:
+        return (
+            f"UpstoxProvider(base_url={self._base_url!r}, "
+            f"token_configured={self._access_token is not None})"
+        )
+
+    def __enter__(self) -> UpstoxProvider:
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_val: BaseException | None,
+        exc_tb: TracebackType | None,
+    ) -> None:
+        self.close()
+
+    def close(self) -> None:
+        """Close the underlying HTTP client."""
+        self._client.close()
+
+    def get_provider_metadata(self) -> ProviderMetadata:
+        """Return non-secret contract metadata describing this Upstox adapter."""
+        return ProviderMetadata(
+            provider=UPSTOX_PROVIDER_NAME,
+            api_version=UPSTOX_API_VERSION,
+            base_url=self._base_url,
+            instruments_url=self._instruments_url,
+            historical_endpoint_template=UPSTOX_HISTORICAL_ENDPOINT_TEMPLATE,
+            exchange_timezone=UPSTOX_EXCHANGE_TIMEZONE,
+            minute_history_start=UPSTOX_MIN_MINUTE_HISTORY_DATE.isoformat(),
+            max_range_note="1 month maximum per request for 1-15 minute intervals",
+            rate_limits=dict(UPSTOX_RATE_LIMITS),
+            corporate_action_adjustment_status=UPSTOX_ADJUSTMENT_STATUS,
+        )
+
+    def _request_with_retries(
+        self,
+        url: str,
+        *,
+        headers: Mapping[str, str],
+        context: str,
+    ) -> httpx.Response:
+        for attempt in range(self._max_retries + 1):
+            try:
+                response = self._client.get(url, headers=headers)
+            except httpx.HTTPError as exc:
+                safe_err = redact_secrets(type(exc).__name__, [self._access_token])
+                if attempt >= self._max_retries:
+                    raise TransientProviderError(
+                        f"{context} failed after {attempt + 1} attempts ({safe_err})."
+                    ) from None
+                self._sleep(self._backoff_base * (2**attempt))
+                continue
+
+            status = response.status_code
+            if status == 200:
+                return response
+            if status == 401:
+                summary = _extract_safe_error_summary(response, self._access_token)
+                raise AuthenticationError(f"{context} authentication failed: {summary}.")
+            if status == 403:
+                summary = _extract_safe_error_summary(response, self._access_token)
+                raise PermissionDeniedError(f"{context} access denied: {summary}.")
+            if status == 429:
+                summary = _extract_safe_error_summary(response, self._access_token)
+                if attempt >= self._max_retries:
+                    raise RateLimitError(
+                        f"{context} rate limit exceeded after {attempt + 1} attempts: {summary}."
+                    )
+                retry_after = _parse_retry_after(
+                    response.headers.get("Retry-After"),
+                    max_wait=self._max_retry_after,
+                )
+                wait_seconds = (
+                    retry_after if retry_after is not None else self._backoff_base * (2**attempt)
+                )
+                self._sleep(wait_seconds)
+                continue
+            if 500 <= status <= 599:
+                summary = _extract_safe_error_summary(response, self._access_token)
+                if attempt >= self._max_retries:
+                    raise TransientProviderError(
+                        f"{context} server error after {attempt + 1} attempts: {summary}."
+                    )
+                self._sleep(self._backoff_base * (2**attempt))
+                continue
+
+            summary = _extract_safe_error_summary(response, self._access_token)
+            raise ProviderContractError(f"{context} rejected: {summary}.")
+
+        raise TransientProviderError(f"{context} exhausted retry budget.")
+
+    def get_instruments(self) -> InstrumentFetchResult:
+        """Download and parse the public Upstox BOD NSE instrument master JSON."""
+        response = self._request_with_retries(
+            self._instruments_url,
+            headers={"Accept": "application/gzip, application/json"},
+            context="Upstox instrument master fetch",
+        )
+        downloaded_at = datetime.now(UTC).isoformat()
+        raw_body = response.content
+        instruments, total_raw = parse_instrument_master(
+            raw_body,
+            source_url=self._instruments_url,
+            downloaded_at=downloaded_at,
+        )
+        return InstrumentFetchResult(
+            instruments=instruments,
+            raw_body=raw_body,
+            http_status=response.status_code,
+            downloaded_at_utc=downloaded_at,
+            source_url=self._instruments_url,
+            total_raw_records=total_raw,
+        )
+
+    def resolve_instrument(
+        self,
+        symbol: str,
+        instruments: Sequence[InstrumentRecord] | None = None,
+    ) -> InstrumentRecord:
+        """Resolve a trading symbol against provided or freshly fetched NSE EQ master."""
+        catalog = instruments if instruments is not None else self.get_instruments().instruments
+        return resolve_instrument(symbol, catalog)
+
+    def get_historical_candles(
+        self,
+        *,
+        instrument_key: str,
+        interval: str,
+        from_date: date,
+        to_date: date,
+    ) -> HistoricalFetchResult:
+        """Fetch bounded 5-minute historical OHLCV candles via Upstox V3 API."""
+        unit, api_interval = validate_historical_request(
+            instrument_key=instrument_key,
+            interval=interval,
+            from_date=from_date,
+            to_date=to_date,
+        )
+        if self._access_token is None or not self._access_token.get_secret_value().strip():
+            raise AuthenticationError(
+                "Upstox access token is missing. Set FUZZY_JOURNEY_UPSTOX_ACCESS_TOKEN "
+                "or UPSTOX_ACCESS_TOKEN in your local environment before historical fetches."
+            )
+
+        encoded_key = quote(instrument_key.strip(), safe="")
+        endpoint_path = (
+            f"/v3/historical-candle/{encoded_key}/{unit}/{api_interval}/"
+            f"{to_date.isoformat()}/{from_date.isoformat()}"
+        )
+        url = f"{self._base_url}{endpoint_path}"
+        headers = {
+            "Accept": "application/json",
+            "Authorization": f"Bearer {self._access_token.get_secret_value()}",
+        }
+        response = self._request_with_retries(
+            url,
+            headers=headers,
+            context="Upstox V3 historical candle fetch",
+        )
+        retrieved_at = datetime.now(UTC).isoformat()
+        raw_body = response.content
+        candles, raw_timestamps = parse_historical_response(raw_body)
+        return HistoricalFetchResult(
+            candles=candles,
+            raw_body=raw_body,
+            http_status=response.status_code,
+            retrieved_at_utc=retrieved_at,
+            endpoint_identifier=UPSTOX_HISTORICAL_ENDPOINT_TEMPLATE,
+            instrument_key=instrument_key.strip(),
+            interval=interval.strip(),
+            from_date=from_date.isoformat(),
+            to_date=to_date.isoformat(),
+            raw_timestamps=raw_timestamps,
+        )
