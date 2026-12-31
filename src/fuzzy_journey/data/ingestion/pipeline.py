@@ -6,7 +6,7 @@ import hashlib
 import json
 import os
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
@@ -17,7 +17,11 @@ from fuzzy_journey.data.models import (
     ProviderMetadata,
 )
 from fuzzy_journey.data.providers.base import MarketDataProvider
-from fuzzy_journey.data.validation.candles import ValidationReport, validate_candles
+from fuzzy_journey.data.validation.candles import (
+    ExchangeCalendar,
+    ValidationReport,
+    validate_candles,
+)
 
 MANIFEST_SCHEMA_VERSION = "1.0"
 _SAFE_SLUG_PATTERN = re.compile(r"[^A-Za-z0-9._-]+")
@@ -158,6 +162,8 @@ def fetch_and_persist_sample_history(
     to_date: date,
     output_dir: Path,
     holidays: frozenset[date] = frozenset(),
+    calendar: ExchangeCalendar | None = None,
+    instruments: Sequence[InstrumentRecord] | None = None,
 ) -> SampleHistoryIngestionResult:
     """Fetch a bounded historical sample, persist raw JSON verbatim, validate, and manifest.
 
@@ -165,15 +171,18 @@ def fetch_and_persist_sample_history(
     raw bytes remain untouched on disk and a chronologically sorted copy is
     validated with ``received_order='descending'`` and
     ``sorted_for_validation=True`` explicitly recorded in the validation report.
+    Empty responses are preserved verbatim for audit and fail validation with
+    ``NO_DATA``.
     """
     result = provider.get_historical_candles(
         instrument_key=instrument_key,
         interval=interval,
         from_date=from_date,
         to_date=to_date,
+        instruments=instruments,
     )
     metadata = provider.get_provider_metadata()
-    safe_key = _safe_slug(instrument_key)
+    safe_key = _safe_slug(result.instrument_key)
     filename = f"{safe_key}_{interval}_{from_date.isoformat()}_{to_date.isoformat()}.json"
     raw_rel = Path("raw") / metadata.provider / "historical" / filename
     raw_path = output_dir / raw_rel
@@ -183,6 +192,9 @@ def fetch_and_persist_sample_history(
         result.candles,
         expected_timezone=metadata.exchange_timezone,
         holidays=holidays,
+        calendar=calendar,
+        from_date=from_date,
+        to_date=to_date,
         require_chronological=False,
     )
     if raw_report.received_order == "descending":
@@ -191,11 +203,14 @@ def fetch_and_persist_sample_history(
             ordered_candles,
             expected_timezone=metadata.exchange_timezone,
             holidays=holidays,
+            calendar=calendar,
+            from_date=from_date,
+            to_date=to_date,
             require_chronological=True,
             sorted_for_validation=True,
         )
         # Preserve observed raw order explicitly alongside post-sort check.
-        validation_report = type(validation_report)(
+        validation_report = ValidationReport(
             is_valid=validation_report.is_valid,
             total_records=validation_report.total_records,
             accepted_records=validation_report.accepted_records,
@@ -203,6 +218,11 @@ def fetch_and_persist_sample_history(
             received_order="descending",
             received_chronological=False,
             sorted_for_validation=True,
+            coverage_status=validation_report.coverage_status,
+            requested_from_date=validation_report.requested_from_date,
+            requested_to_date=validation_report.requested_to_date,
+            observed_trading_dates=validation_report.observed_trading_dates,
+            missing_trading_dates=validation_report.missing_trading_dates,
             duplicate_timestamps=validation_report.duplicate_timestamps,
             off_grid_timestamps=validation_report.off_grid_timestamps,
             outside_session_timestamps=validation_report.outside_session_timestamps,
@@ -214,6 +234,9 @@ def fetch_and_persist_sample_history(
             result.candles,
             expected_timezone=metadata.exchange_timezone,
             holidays=holidays,
+            calendar=calendar,
+            from_date=from_date,
+            to_date=to_date,
             require_chronological=True,
             sorted_for_validation=False,
         )
@@ -236,7 +259,7 @@ def fetch_and_persist_sample_history(
             f"Upstox {metadata.api_version} historical candle fetch; "
             f"private research use only (no redistribution)."
         ),
-        instrument_key=instrument_key,
+        instrument_key=result.instrument_key,
         symbol=symbol,
         interval=interval,
         from_date=from_date.isoformat(),

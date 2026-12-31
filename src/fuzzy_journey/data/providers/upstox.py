@@ -4,11 +4,12 @@ Verified API contract (Phase 1):
 - Historical Candle V3:
   GET /v3/historical-candle/{instrument_key}/{unit}/{interval}/{to_date}/{from_date}
   Initial Phase 1 scope uses unit='minutes' and interval='5' (5m).
-- Authentication: Authorization: Bearer <ACCESS_TOKEN> (never logged or exposed).
+- Origin pinned strictly to https://api.upstox.com (prevents Bearer token exfiltration).
+- Authentication: Authorization: Bearer <ACCESS_TOKEN or ANALYTICS_TOKEN> (never logged).
 - Minute historical availability starts January 2022.
 - Maximum retrieval window for 1-15 minute intervals is 1 month per request.
 - Documented rate limits: 50 req/s, 500 req/min, 2000 req/30 min.
-- BOD NSE Instrument Master (public JSON.gz):
+- BOD NSE Instrument Master (public JSON.gz, pinned to official Upstox URLs):
   https://assets.upstox.com/market-quote/instruments/exchange/NSE.json.gz
 - Corporate-action adjustment policy for /v3/historical-candle is recorded as
   'unconfirmed' until verified against known split/bonus ex-dates.
@@ -22,8 +23,9 @@ import math
 import time
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, date, datetime
+from email.utils import parsedate_to_datetime
 from types import TracebackType
-from urllib.parse import quote, urlparse
+from urllib.parse import quote
 
 import httpx
 
@@ -32,10 +34,15 @@ from fuzzy_journey.config.settings import (
     DEFAULT_UPSTOX_INSTRUMENTS_URL,
     SecretValue,
     redact_secrets,
+    validate_upstox_base_url,
+    validate_upstox_instruments_url,
 )
 from fuzzy_journey.data.instruments.master import (
+    InstrumentResolutionError,
     parse_instrument_master,
     resolve_instrument,
+    resolve_instrument_by_key,
+    validate_nse_eq_instrument_key_format,
 )
 from fuzzy_journey.data.models import (
     CandleRecord,
@@ -85,11 +92,14 @@ def validate_historical_request(
 ) -> tuple[str, str]:
     """Validate Phase 1 Upstox V3 historical request parameters.
 
+    Enforces ``NSE_EQ|<ISIN>`` key format, ``5m`` interval, January 2022+ floor,
+    and maximum one-month inclusive retrieval window.
     Returns ``(unit, interval_value)`` for the V3 path template.
     """
-    key = instrument_key.strip()
-    if not key:
-        raise ProviderContractError("instrument_key must not be empty.")
+    try:
+        validate_nse_eq_instrument_key_format(instrument_key)
+    except InstrumentResolutionError as exc:
+        raise ProviderContractError(str(exc)) from exc
     if interval.strip() != "5m":
         raise ProviderContractError("Only interval '5m' is supported in Phase 1.")
     if from_date > to_date:
@@ -137,19 +147,37 @@ def _extract_safe_error_summary(response: httpx.Response, secret: SecretValue | 
     return redact_secrets(summary, [secret])
 
 
-def _parse_retry_after(header_value: str | None, *, max_wait: float) -> float | None:
+def _parse_retry_after(header_value: str | None, *, now_utc: datetime) -> float | None:
+    """Parse RFC 9110 ``Retry-After`` as delta-seconds or HTTP-date without capping.
+
+    Returns non-negative wait seconds, or ``None`` if absent, negative, or malformed.
+    Never truncates or reduces a server-requested delay.
+    """
     if header_value is None:
         return None
     raw = header_value.strip()
     if not raw:
         return None
+
+    # First try delta-seconds (reject negative, NaN, inf).
     try:
         seconds = float(raw)
     except ValueError:
+        pass
+    else:
+        if not math.isfinite(seconds) or seconds < 0:
+            return None
+        return seconds
+
+    # Fallback: RFC 9110 HTTP-date.
+    try:
+        target = parsedate_to_datetime(raw)
+    except (TypeError, ValueError, IndexError):
         return None
-    if not math.isfinite(seconds) or seconds < 0:
-        return None
-    return min(seconds, max_wait)
+    if target.tzinfo is None:
+        target = target.replace(tzinfo=UTC)
+    delta = (target.astimezone(UTC) - now_utc.astimezone(UTC)).total_seconds()
+    return max(0.0, delta)
 
 
 def _require_number(value: object, *, field_name: str, row_index: int) -> float:
@@ -227,16 +255,8 @@ def parse_historical_response(raw_body: bytes) -> tuple[tuple[CandleRecord, ...]
     return tuple(candles), tuple(raw_timestamps)
 
 
-def _validate_https(url: str, *, label: str) -> str:
-    cleaned = url.strip().rstrip("/")
-    parsed = urlparse(cleaned)
-    if parsed.scheme != "https" or not parsed.netloc:
-        raise ProviderContractError(f"{label} must be a valid https:// URL.")
-    return cleaned
-
-
 class UpstoxProvider:
-    """Read-only Upstox API v3 provider adapter with bounded retries and safe errors."""
+    """Read-only Upstox API v3 provider adapter with pinned origins and bounded retries."""
 
     def __init__(
         self,
@@ -250,16 +270,26 @@ class UpstoxProvider:
         max_retry_after_seconds: float = 60.0,
         transport: httpx.BaseTransport | None = None,
         sleep_fn: Callable[[float], None] = time.sleep,
+        now_fn: Callable[[], datetime] | None = None,
     ) -> None:
         if max_retries < 0:
             raise ProviderContractError("max_retries must be non-negative.")
+        if max_retry_after_seconds < 0:
+            raise ProviderContractError("max_retry_after_seconds must be non-negative.")
+        try:
+            validated_base = validate_upstox_base_url(base_url)
+            validated_instruments = validate_upstox_instruments_url(instruments_url)
+        except ValueError as exc:
+            raise ProviderContractError(str(exc)) from exc
+
         self._access_token = access_token
-        self._base_url = _validate_https(base_url, label="base_url")
-        self._instruments_url = _validate_https(instruments_url, label="instruments_url")
+        self._base_url = validated_base
+        self._instruments_url = validated_instruments
         self._max_retries = max_retries
         self._backoff_base = max(0.0, backoff_base_seconds)
-        self._max_retry_after = max(0.0, max_retry_after_seconds)
+        self._max_retry_after = max_retry_after_seconds
         self._sleep = sleep_fn
+        self._now = now_fn if now_fn is not None else (lambda: datetime.now(UTC))
         # follow_redirects=False guarantees Authorization headers never follow redirects.
         self._client = httpx.Client(
             timeout=timeout,
@@ -333,14 +363,19 @@ class UpstoxProvider:
                 raise PermissionDeniedError(f"{context} access denied: {summary}.")
             if status == 429:
                 summary = _extract_safe_error_summary(response, self._access_token)
+                retry_after = _parse_retry_after(
+                    response.headers.get("Retry-After"),
+                    now_utc=self._now(),
+                )
+                if retry_after is not None and retry_after > self._max_retry_after:
+                    raise RateLimitError(
+                        f"{context} requested Retry-After delay ({retry_after:.1f}s) "
+                        f"exceeds configured ceiling ({self._max_retry_after:.1f}s): {summary}."
+                    )
                 if attempt >= self._max_retries:
                     raise RateLimitError(
                         f"{context} rate limit exceeded after {attempt + 1} attempts: {summary}."
                     )
-                retry_after = _parse_retry_after(
-                    response.headers.get("Retry-After"),
-                    max_wait=self._max_retry_after,
-                )
                 wait_seconds = (
                     retry_after if retry_after is not None else self._backoff_base * (2**attempt)
                 )
@@ -367,7 +402,7 @@ class UpstoxProvider:
             headers={"Accept": "application/gzip, application/json"},
             context="Upstox instrument master fetch",
         )
-        downloaded_at = datetime.now(UTC).isoformat()
+        downloaded_at = self._now().astimezone(UTC).isoformat()
         raw_body = response.content
         instruments, total_raw = parse_instrument_master(
             raw_body,
@@ -399,8 +434,9 @@ class UpstoxProvider:
         interval: str,
         from_date: date,
         to_date: date,
+        instruments: Sequence[InstrumentRecord] | None = None,
     ) -> HistoricalFetchResult:
-        """Fetch bounded 5-minute historical OHLCV candles via Upstox V3 API."""
+        """Fetch bounded 5-minute historical OHLCV candles for a verified NSE EQ instrument."""
         unit, api_interval = validate_historical_request(
             instrument_key=instrument_key,
             interval=interval,
@@ -409,11 +445,18 @@ class UpstoxProvider:
         )
         if self._access_token is None or not self._access_token.get_secret_value().strip():
             raise AuthenticationError(
-                "Upstox access token is missing. Set FUZZY_JOURNEY_UPSTOX_ACCESS_TOKEN "
-                "or UPSTOX_ACCESS_TOKEN in your local environment before historical fetches."
+                "Upstox bearer token is missing. Set FUZZY_JOURNEY_UPSTOX_ACCESS_TOKEN, "
+                "UPSTOX_ACCESS_TOKEN, FUZZY_JOURNEY_UPSTOX_ANALYTICS_TOKEN, or "
+                "UPSTOX_ANALYTICS_TOKEN in your local environment before historical fetches."
             )
 
-        encoded_key = quote(instrument_key.strip(), safe="")
+        catalog = instruments if instruments is not None else self.get_instruments().instruments
+        try:
+            verified = resolve_instrument_by_key(instrument_key, catalog)
+        except InstrumentResolutionError as exc:
+            raise ProviderContractError(str(exc)) from exc
+
+        encoded_key = quote(verified.instrument_key, safe="")
         endpoint_path = (
             f"/v3/historical-candle/{encoded_key}/{unit}/{api_interval}/"
             f"{to_date.isoformat()}/{from_date.isoformat()}"
@@ -428,7 +471,7 @@ class UpstoxProvider:
             headers=headers,
             context="Upstox V3 historical candle fetch",
         )
-        retrieved_at = datetime.now(UTC).isoformat()
+        retrieved_at = self._now().astimezone(UTC).isoformat()
         raw_body = response.content
         candles, raw_timestamps = parse_historical_response(raw_body)
         return HistoricalFetchResult(
@@ -437,7 +480,7 @@ class UpstoxProvider:
             http_status=response.status_code,
             retrieved_at_utc=retrieved_at,
             endpoint_identifier=UPSTOX_HISTORICAL_ENDPOINT_TEMPLATE,
-            instrument_key=instrument_key.strip(),
+            instrument_key=verified.instrument_key,
             interval=interval.strip(),
             from_date=from_date.isoformat(),
             to_date=to_date.isoformat(),

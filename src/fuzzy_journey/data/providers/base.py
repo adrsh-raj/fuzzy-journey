@@ -27,7 +27,7 @@ class PermissionDeniedError(ProviderError):
 
 
 class RateLimitError(ProviderError):
-    """Raised when provider rate limits remain exhausted after bounded retries (HTTP 429)."""
+    """Raised when provider rate limits remain exhausted or Retry-After exceeds wait ceiling."""
 
 
 class TransientProviderError(ProviderError):
@@ -60,8 +60,9 @@ class MarketDataProvider(Protocol):
         interval: str,
         from_date: date,
         to_date: date,
+        instruments: Sequence[InstrumentRecord] | None = None,
     ) -> HistoricalFetchResult:
-        """Fetch historical OHLCV candles for one instrument and bounded date window."""
+        """Fetch historical OHLCV candles for one verified NSE_EQ/EQ/NSE instrument."""
         ...
 
     def get_provider_metadata(self) -> ProviderMetadata:

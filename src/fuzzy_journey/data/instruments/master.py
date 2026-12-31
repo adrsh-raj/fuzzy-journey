@@ -5,6 +5,7 @@ from __future__ import annotations
 import gzip
 import io
 import json
+import re
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
@@ -13,14 +14,34 @@ import yaml
 from fuzzy_journey.data.models import InstrumentRecord
 
 MAX_DECOMPRESSED_BYTES = 100 * 1024 * 1024  # 100 MiB safety cap for gzipped JSON.
+# Verified against all 2,845 NSE_EQ/EQ/NSE records in Upstox BOD NSE.json.gz (2026-12-31).
+NSE_EQ_INSTRUMENT_KEY_PATTERN = re.compile(r"^NSE_EQ\|[A-Z]{2}[A-Z0-9]{9}[0-9]$")
 
 
 class InstrumentResolutionError(LookupError):
-    """Raised when a symbol cannot be resolved uniquely in the NSE EQ master."""
+    """Raised when a symbol or key cannot be resolved uniquely in the NSE EQ master."""
 
 
 class WatchlistError(ValueError):
     """Raised when a watchlist YAML file is malformed or violates Phase 1 scope."""
+
+
+def validate_nse_eq_instrument_key_format(instrument_key: str) -> str:
+    """Validate that an instrument key matches the NSE cash-equity ISIN key format.
+
+    Format checks alone do NOT prove an instrument is NSE_EQ/EQ/NSE (debt/ETF
+    securities also share the ``NSE_EQ|`` prefix); callers must also verify
+    membership in the official instrument master.
+    """
+    cleaned = instrument_key.strip()
+    if not cleaned:
+        raise InstrumentResolutionError("instrument_key must not be empty.")
+    if not NSE_EQ_INSTRUMENT_KEY_PATTERN.fullmatch(cleaned):
+        raise InstrumentResolutionError(
+            "instrument_key must match NSE cash-equity format 'NSE_EQ|<ISIN>' "
+            "(F&O, index, BSE, and malformed keys are rejected in Phase 1)."
+        )
+    return cleaned
 
 
 def _is_number(value: object) -> bool:
@@ -205,6 +226,36 @@ def resolve_instrument(
         keys = ", ".join(sorted(m.instrument_key for m in matches))
         raise InstrumentResolutionError(
             f"Ambiguous NSE_EQ/EQ matches for symbol '{target}': {keys}."
+        )
+    return matches[0]
+
+
+def resolve_instrument_by_key(
+    instrument_key: str,
+    instruments: Sequence[InstrumentRecord],
+) -> InstrumentRecord:
+    """Validate format and resolve one ``instrument_key`` against the NSE EQ master.
+
+    Rejects non-NSE_EQ prefixes, malformed keys, unknown keys, non-EQ instruments,
+    and ambiguous mappings.
+    """
+    cleaned = validate_nse_eq_instrument_key_format(instrument_key)
+    matches = [
+        record
+        for record in instruments
+        if record.exchange == "NSE"
+        and record.segment == "NSE_EQ"
+        and record.instrument_type == "EQ"
+        and record.instrument_key.strip() == cleaned
+    ]
+    if not matches:
+        raise InstrumentResolutionError(
+            f"instrument_key '{cleaned}' was not found in the official NSE_EQ/EQ/NSE master."
+        )
+    if len(matches) > 1:
+        symbols = ", ".join(sorted(m.trading_symbol for m in matches))
+        raise InstrumentResolutionError(
+            f"Ambiguous NSE_EQ/EQ matches for instrument_key '{cleaned}': {symbols}."
         )
     return matches[0]
 
