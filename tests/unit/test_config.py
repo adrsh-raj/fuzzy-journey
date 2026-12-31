@@ -232,3 +232,15 @@ def test_load_env_file_rejects_malformed_input_without_leaking_values(
 def test_load_env_file_missing_raises(tmp_path: Path) -> None:
     with pytest.raises(ConfigurationError, match="not found"):
         load_env_file(tmp_path / "missing.env")
+
+@pytest.mark.unit
+def test_secret_value_is_immutable() -> None:
+    secret = SecretValue("immutable-demo-secret")
+
+    with pytest.raises(AttributeError, match="immutable"):
+        setattr(secret, "_value", "changed-secret")
+
+    with pytest.raises(AttributeError, match="immutable"):
+        delattr(secret, "_value")
+
+    assert secret.get_secret_value() == "immutable-demo-secret"
