@@ -192,6 +192,7 @@ def test_cli_autoloads_dotenv_respects_data_dir_and_handles_empty_response(
         monkeypatch.delenv(var, raising=False)
 
     # 1. Exact documented command auto-loads ./.env and writes to FUZZY_JOURNEY_DATA_DIR.
+    #    Historical date 2026-12-01 with today's BOD snapshot holds 15:15..15:25 unclassified.
     monkeypatch.setattr(cli, "UpstoxProvider", _make_mock_provider_class(valid_candles))
     rc = cli.main(
         [
@@ -207,7 +208,7 @@ def test_cli_autoloads_dotenv_respects_data_dir_and_handles_empty_response(
         ]
     )
     captured = capsys.readouterr()
-    assert rc == 0
+    assert rc == 1
     assert "dummy-dotenv-analytics-token" not in captured.out
     assert "dummy-dotenv-analytics-token" not in captured.err
     payload = json.loads(captured.out)
@@ -217,15 +218,21 @@ def test_cli_autoloads_dotenv_respects_data_dir_and_handles_empty_response(
     assert payload["cas_eligible"] is False
     assert payload["cas_eligible_status"] == "not_eligible"
     assert payload["historical_cas_eligibility_status"] == "NOT_ASSESSED"
-    assert payload["session_classification_version"] == "1.0"
-    assert payload["session_schedule_ids"] == ["nse_eq_non_cas_v1"]
-    assert payload["continuous_records"] == 75
+    assert payload["session_classification_version"] == "2.0"
+    assert payload["session_schedule_ids"] == ["nse_eq_unconfirmed_cas_2026_08_03_to_2026_12_06_v2"]
+    assert payload["continuous_records"] == 72
     assert payload["closing_auction_records"] == 0
-    assert payload["unclassified_extended_records"] == 0
+    assert payload["unclassified_extended_records"] == 3
+    assert payload["ambiguous_cas_window_count"] == 3
+    assert payload["outside_session_count"] == 0
+    assert payload["validation_is_valid"] is False
     assert Path(payload["manifest_path"]).is_file()
     assert Path(payload["raw_path"]).is_file()
 
-    # 2. Explicit --output-dir overrides FUZZY_JOURNEY_DATA_DIR; OS env overrides .env.
+    # 2. Pre-CAS date (2026-07-31): definitive full 75-bar session even with today's snapshot.
+    #    Explicit --output-dir overrides FUZZY_JOURNEY_DATA_DIR; OS env overrides .env.
+    pre_cas_candles = _build_descending_day_candles(date(2026, 7, 31))
+    monkeypatch.setattr(cli, "UpstoxProvider", _make_mock_provider_class(pre_cas_candles))
     monkeypatch.setenv("FUZZY_JOURNEY_DATA_DIR", str(tmp_path / "env-override"))
     rc2 = cli.main(
         [
@@ -234,9 +241,9 @@ def test_cli_autoloads_dotenv_respects_data_dir_and_handles_empty_response(
             "--interval",
             "5m",
             "--from-date",
-            "2026-12-01",
+            "2026-07-31",
             "--to-date",
-            "2026-12-01",
+            "2026-07-31",
             "--output-dir",
             str(override_dir),
         ]
@@ -246,6 +253,11 @@ def test_cli_autoloads_dotenv_respects_data_dir_and_handles_empty_response(
     payload2 = json.loads(captured2.out)
     assert payload2["output_dir_source"] == "cli_override"
     assert payload2["output_dir"] == str(override_dir)
+    assert payload2["historical_cas_eligibility_status"] == "NOT_APPLICABLE"
+    assert payload2["session_schedule_ids"] == ["nse_eq_pre_cas_v2"]
+    assert payload2["continuous_records"] == 75
+    assert payload2["unclassified_extended_records"] == 0
+    assert payload2["validation_is_valid"] is True
 
     # 3. Direct non-NSE_EQ key rejected.
     rc_bad_key = cli.main(

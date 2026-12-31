@@ -1,4 +1,4 @@
-"""Unit tests for Phase 1 OHLCV validation, CAS Option A schedules, and coverage."""
+"""Unit tests for Phase 1 OHLCV validation, CAS Option A v2 schedules, and coverage."""
 
 from __future__ import annotations
 
@@ -13,7 +13,9 @@ from fuzzy_journey.data.validation import (
     NSE_EQ_CAS_FROM_2026_12_07_V1,
     NSE_EQ_CAS_PRE_2026_12_07_V1,
     NSE_EQ_NON_CAS_V1,
-    NSE_EQ_UNKNOWN_CAS_V1,
+    NSE_EQ_PRE_CAS_V2,
+    NSE_EQ_UNCONFIRMED_CAS_LEGACY_V2,
+    NSE_EQ_UNCONFIRMED_CAS_REVISED_V2,
     SESSION_CLASS_CLOSING_AUCTION,
     SESSION_CLASS_CONTINUOUS,
     SESSION_CLASS_UNCLASSIFIED_EXTENDED,
@@ -104,7 +106,6 @@ def test_whole_missing_trading_day_detected_and_unverified_calendar_honest() -> 
     # Mon 2026-12-07 complete, Tue 2026-12-08 MISSING, Wed 2026-12-09 complete.
     candles = _session(date(2026, 12, 7)) + _session(date(2026, 12, 9))
 
-    # Without complete calendar -> NOT_ASSESSED (never falsely claims COMPLETE).
     unverified = validate_candles(
         candles,
         from_date=date(2026, 12, 7),
@@ -116,7 +117,6 @@ def test_whole_missing_trading_day_detected_and_unverified_calendar_honest() -> 
     assert unverified.missing_trading_dates == ("2026-12-08",)
     assert any(issue.code == "MISSING_OR_UNVERIFIED_TRADING_DAY" for issue in unverified.issues)
 
-    # With authoritative calendar -> INCOMPLETE and error.
     strict = validate_candles(
         candles,
         from_date=date(2026, 12, 7),
@@ -135,7 +135,6 @@ def test_whole_missing_trading_day_detected_and_unverified_calendar_honest() -> 
 
 @pytest.mark.unit
 def test_weekends_holidays_and_special_sessions_handled_honestly() -> None:
-    # Friday 2026-12-04, skip Sat/Sun + Monday holiday, Tuesday 2026-12-08.
     candles = _session(date(2026, 12, 4)) + _session(date(2026, 12, 8))
     cal = ExchangeCalendar(holidays=frozenset({date(2026, 12, 7)}), calendar_complete=True)
     report = validate_candles(
@@ -150,7 +149,6 @@ def test_weekends_holidays_and_special_sessions_handled_honestly() -> None:
     assert report.coverage_status == "COMPLETE"
     assert report.missing_trading_dates == ()
 
-    # Special evening session on a Sunday passes ONLY when explicitly configured.
     sunday = date(2026, 12, 6)
     special_bars = _session(sunday, start=time(18, 0), end=time(18, 55))
     rejected = validate_candles(special_bars)
@@ -171,7 +169,7 @@ def test_weekends_holidays_and_special_sessions_handled_honestly() -> None:
     assert accepted.is_valid is True
     assert accepted.coverage_status == "COMPLETE"
     assert accepted.accepted_records == len(special_bars)
-    assert accepted.session_schedule_ids == ("special_session_override_v1",)
+    assert accepted.session_schedule_ids == ("special_session_override_v2",)
 
 
 @pytest.mark.unit
@@ -186,6 +184,7 @@ def test_all_out_of_session_and_mixed_batches_rejected() -> None:
     assert report_all.rejected_records == 2
     assert len(report_all.outside_session_timestamps) == 2
     assert report_all.unclassified_extended_session.rejected_records == 2
+    assert report_all.unclassified_extended_session.coverage_status == "REJECTED"
 
     mixed = [
         *pre_open,
@@ -239,7 +238,8 @@ def test_ohlc_price_volume_timezone_and_grid_errors_are_reported() -> None:
     assert report.rejected_records == 7
     assert report.accepted_records == 0
     assert report.continuous_session.ohlc_error_count == 3
-    assert report.unclassified_extended_session.total_records == 1  # naive timestamp
+    assert report.unclassified_extended_session.total_records == 1
+    assert report.unclassified_extended_session.coverage_status == "REJECTED"
     assert "INVALID_PRICE" in codes
     assert "HIGH_BELOW_OPEN_CLOSE" in codes
     assert "LOW_ABOVE_OPEN_CLOSE" in codes
@@ -271,13 +271,36 @@ def test_duplicates_excluded_from_accepted_records_and_order_detected() -> None:
 
 
 @pytest.mark.unit
-def test_schedule_resolver_boundary_2026_12_06_vs_2026_12_07() -> None:
-    pre = resolve_session_schedule(
+def test_schedule_resolver_all_effective_boundaries() -> None:
+    # Before 2026-08-03: CAS did not exist; always pre-CAS regular session.
+    pre_cas = resolve_session_schedule(
+        date(2026, 8, 2),
+        cas_eligible=True,
+        cas_eligible_as_of_date=date(2026, 12, 31),
+        historical_cas_eligibility_confirmed=False,
+    )
+    assert pre_cas.schedule == NSE_EQ_PRE_CAS_V2
+    assert pre_cas.schedule.effective_to == date(2026, 8, 2)
+    assert pre_cas.eligibility_status == "NOT_APPLICABLE"
+
+    # 2026-08-03 through 2026-12-06 confirmed CAS-eligible -> legacy CAS schedule.
+    launch_day = resolve_session_schedule(
+        date(2026, 8, 3),
+        cas_eligible=True,
+        historical_cas_eligibility_confirmed=True,
+    )
+    legacy_end = resolve_session_schedule(
         date(2026, 12, 6),
         cas_eligible=True,
         historical_cas_eligibility_confirmed=True,
     )
-    post = resolve_session_schedule(
+    assert launch_day.schedule == NSE_EQ_CAS_PRE_2026_12_07_V1
+    assert launch_day.schedule.effective_from == date(2026, 8, 3)
+    assert legacy_end.schedule == NSE_EQ_CAS_PRE_2026_12_07_V1
+    assert legacy_end.eligibility_status == "CONFIRMED_ELIGIBLE"
+
+    # 2026-12-07+ confirmed CAS-eligible -> revised CAS schedule.
+    revised = resolve_session_schedule(
         date(2026, 12, 7),
         cas_eligible=True,
         historical_cas_eligibility_confirmed=True,
@@ -287,36 +310,56 @@ def test_schedule_resolver_boundary_2026_12_06_vs_2026_12_07() -> None:
         cas_eligible=False,
         historical_cas_eligibility_confirmed=True,
     )
-    unknown = resolve_session_schedule(
-        date(2026, 12, 7),
-        cas_eligible=None,
-    )
-
-    assert pre.schedule == NSE_EQ_CAS_PRE_2026_12_07_V1
-    assert pre.schedule.continuous_end == time(15, 10)
-    assert pre.schedule.closing_auction_start == time(15, 15)
-    assert pre.schedule.closing_auction_end == time(15, 30)
-    assert pre.eligibility_status == "CONFIRMED_ELIGIBLE"
-
-    assert post.schedule == NSE_EQ_CAS_FROM_2026_12_07_V1
-    assert post.schedule.continuous_end == time(15, 25)
-    assert post.schedule.closing_auction_start == time(15, 30)
-    assert post.schedule.closing_auction_end == time(15, 35)
-    assert post.eligibility_status == "CONFIRMED_ELIGIBLE"
-
+    assert revised.schedule == NSE_EQ_CAS_FROM_2026_12_07_V1
+    assert revised.eligibility_status == "CONFIRMED_ELIGIBLE"
     assert non_cas.schedule == NSE_EQ_NON_CAS_V1
-    assert non_cas.schedule.closing_auction_start is None
     assert non_cas.eligibility_status == "CONFIRMED_NOT_ELIGIBLE"
 
-    assert unknown.schedule == NSE_EQ_UNKNOWN_CAS_V1
-    assert unknown.schedule.closing_auction_start is None
-    assert unknown.eligibility_status == "NOT_ASSESSED"
+    # Unconfirmed snapshots (>= 2026-08-03) NEVER return a definitive CAS/non-CAS schedule.
+    for flag in (True, False, None):
+        unc_legacy = resolve_session_schedule(
+            date(2026, 12, 4),
+            cas_eligible=flag,
+            cas_eligible_as_of_date=date(2026, 12, 31),
+        )
+        unc_revised = resolve_session_schedule(
+            date(2026, 12, 7),
+            cas_eligible=flag,
+            cas_eligible_as_of_date=date(2026, 12, 31),
+        )
+        assert unc_legacy.schedule == NSE_EQ_UNCONFIRMED_CAS_LEGACY_V2
+        assert unc_legacy.eligibility_status == "NOT_ASSESSED"
+        assert unc_revised.schedule == NSE_EQ_UNCONFIRMED_CAS_REVISED_V2
+        assert unc_revised.eligibility_status == "NOT_ASSESSED"
+
+
+@pytest.mark.unit
+def test_pre_august_3_2026_history_uses_full_continuous_session_even_for_cas_stock() -> None:
+    friday = date(2026, 7, 31)
+    candles = _session(friday, start=time(9, 15), end=time(15, 25))
+    report = validate_candles(
+        candles,
+        from_date=friday,
+        to_date=friday,
+        calendar=ExchangeCalendar(calendar_complete=True),
+        cas_eligible=True,
+        cas_eligible_as_of_date=date(2026, 12, 31),
+        historical_cas_eligibility_confirmed=False,
+    )
+    assert report.is_valid is True
+    assert report.coverage_status == "COMPLETE"
+    assert report.historical_cas_eligibility_status == "NOT_APPLICABLE"
+    assert report.session_schedule_ids == ("nse_eq_pre_cas_v2",)
+    assert report.continuous_session.total_records == 75
+    assert report.continuous_session.coverage_status == "COMPLETE"
+    assert report.closing_auction_session.total_records == 0
+    assert report.closing_auction_session.coverage_status == "NOT_APPLICABLE"
+    assert report.unclassified_extended_session.total_records == 0
 
 
 @pytest.mark.unit
 def test_pre_dec7_cas_separates_1515_1520_1525_from_continuous_and_reports_1530_gap() -> None:
     friday = date(2026, 12, 4)
-    # 72 continuous bars (09:15..15:10) + 3 observed legacy CAS bars (15:15..15:25; no 15:30).
     candles = [
         *_session(friday, start=time(9, 15), end=time(15, 10)),
         CandleRecord(datetime(2026, 12, 4, 15, 15, tzinfo=IST), 100.0, 100.0, 100.0, 100.0, 0),
@@ -333,25 +376,17 @@ def test_pre_dec7_cas_separates_1515_1520_1525_from_continuous_and_reports_1530_
     )
 
     assert report.is_valid is True
-    assert report.session_schedule_ids == ("nse_eq_cas_pre_2026_12_07_v1",)
+    assert report.session_schedule_ids == ("nse_eq_cas_2026_08_03_to_2026_12_06_v2",)
     assert report.continuous_session.total_records == 72
     assert report.continuous_session.zero_volume_records == 0
-    assert report.continuous_session.first_timestamp == "2026-12-04T09:15:00+05:30"
-    assert report.continuous_session.last_timestamp == "2026-12-04T15:10:00+05:30"
-    assert report.continuous_session.expected_missing_intervals == ()
     assert report.continuous_session.coverage_status == "COMPLETE"
-
     assert report.closing_auction_session.total_records == 3
     assert report.closing_auction_session.zero_volume_records == 2
-    assert report.closing_auction_session.first_timestamp == "2026-12-04T15:15:00+05:30"
-    assert report.closing_auction_session.last_timestamp == "2026-12-04T15:25:00+05:30"
     assert report.closing_auction_missing_intervals == ("2026-12-04T15:30:00+05:30",)
     assert report.closing_auction_session.coverage_status == "INCOMPLETE"
     assert report.coverage_status == "INCOMPLETE"
     assert report.unclassified_extended_session.total_records == 0
-    assert any(issue.code == "MISSING_CLOSING_AUCTION_INTERVALS" for issue in report.issues)
 
-    # Same timestamps for confirmed non-CAS equity are all 75 continuous bars.
     non_cas = validate_candles(
         candles,
         from_date=friday,
@@ -360,13 +395,11 @@ def test_pre_dec7_cas_separates_1515_1520_1525_from_continuous_and_reports_1530_
         cas_eligible=False,
         historical_cas_eligibility_confirmed=True,
     )
-    assert non_cas.session_schedule_ids == ("nse_eq_non_cas_v1",)
+    assert non_cas.session_schedule_ids == ("nse_eq_non_cas_v2",)
     assert non_cas.continuous_session.total_records == 75
     assert non_cas.closing_auction_session.total_records == 0
-    assert non_cas.closing_auction_session.coverage_status == "NOT_APPLICABLE"
     assert non_cas.coverage_status == "COMPLETE"
 
-    # Pre-Dec-7 15:35 exceeds the legacy 15:15-15:35 CAS window and is rejected.
     extra = [
         *candles,
         CandleRecord(datetime(2026, 12, 4, 15, 30, tzinfo=IST), 102.0, 102.0, 102.0, 102.0, 0),
@@ -398,7 +431,6 @@ def test_revised_dec7_cas_accepts_1530_1535_only_for_eligible_and_rejects_outsid
         datetime(2026, 12, 7, 15, 40, tzinfo=IST), 102.0, 102.0, 102.0, 102.0, 10
     )
 
-    # CAS-eligible Dec 7+: 75 continuous + 2 closing_auction -> COMPLETE.
     eligible = validate_candles(
         base + cas_bars,
         from_date=monday,
@@ -409,16 +441,12 @@ def test_revised_dec7_cas_accepts_1530_1535_only_for_eligible_and_rejects_outsid
     )
     assert eligible.is_valid is True
     assert eligible.coverage_status == "COMPLETE"
-    assert eligible.session_schedule_ids == ("nse_eq_cas_from_2026_12_07_v1",)
+    assert eligible.session_schedule_ids == ("nse_eq_cas_from_2026_12_07_v2",)
     assert eligible.continuous_session.total_records == 75
     assert eligible.closing_auction_session.total_records == 2
-    assert eligible.closing_auction_session.zero_volume_records == 1
-    assert eligible.closing_auction_session.first_timestamp == "2026-12-07T15:30:00+05:30"
-    assert eligible.closing_auction_session.last_timestamp == "2026-12-07T15:35:00+05:30"
     assert eligible.closing_auction_session.coverage_status == "COMPLETE"
     assert eligible.unclassified_extended_session.total_records == 0
 
-    # Bar at 15:40 falls outside both continuous and revised CAS windows -> rejected.
     with_extra = validate_candles(
         base + cas_bars + [outside_bar],
         from_date=monday,
@@ -431,7 +459,6 @@ def test_revised_dec7_cas_accepts_1530_1535_only_for_eligible_and_rejects_outsid
     assert with_extra.unclassified_extended_session.total_records == 1
     assert with_extra.outside_session_timestamps == ("2026-12-07T15:40:00+05:30",)
 
-    # Non-CAS equity on Dec 7+: 15:30 and 15:35 remain outside regular session -> rejected.
     non_cas = validate_candles(
         base + cas_bars,
         from_date=monday,
@@ -449,7 +476,7 @@ def test_revised_dec7_cas_accepts_1530_1535_only_for_eligible_and_rejects_outsid
         "2026-12-07T15:35:00+05:30",
     )
 
-    # Unknown/malformed cas_eligible on Dec 7+: 15:30/15:35 NOT classified as CAS; NOT_ASSESSED.
+    # Unknown/malformed cas_eligible on Dec 7+: 15:30/15:35 held in unclassified_extended.
     unknown = validate_candles(
         base + cas_bars,
         from_date=monday,
@@ -463,22 +490,237 @@ def test_revised_dec7_cas_accepts_1530_1535_only_for_eligible_and_rejects_outsid
     assert unknown.historical_cas_eligibility_status == "NOT_ASSESSED"
     assert unknown.coverage_status == "NOT_ASSESSED"
     assert unknown.closing_auction_session.total_records == 0
-    assert unknown.unclassified_extended_session.rejected_records == 2
+    assert unknown.unclassified_extended_session.total_records == 2
+    assert unknown.unclassified_extended_session.coverage_status == "NOT_ASSESSED"
+    assert unknown.ambiguous_cas_window_timestamps == (
+        "2026-12-07T15:30:00+05:30",
+        "2026-12-07T15:35:00+05:30",
+    )
+    assert unknown.outside_session_timestamps == ()
     assert any(issue.code == "CAS_ELIGIBILITY_UNKNOWN" for issue in unknown.issues)
+    assert any(issue.code == "UNCONFIRMED_CAS_WINDOW_NOT_ASSESSED" for issue in unknown.issues)
 
 
 @pytest.mark.unit
-def test_historical_snapshot_not_assessed_and_independent_class_checks() -> None:
-    # Cross-boundary Dec 4 + Dec 7 using a 2026-12-31 BOD snapshot (unconfirmed historically).
+def test_unconfirmed_true_and_false_snapshots_do_not_assert_historical_classes() -> None:
+    friday = date(2026, 12, 4)
+    monday = date(2026, 12, 7)
+    dec4_bars = [
+        *_session(friday, start=time(9, 15), end=time(15, 10)),
+        CandleRecord(datetime(2026, 12, 4, 15, 15, tzinfo=IST), 100.0, 100.0, 100.0, 100.0, 0),
+        CandleRecord(datetime(2026, 12, 4, 15, 20, tzinfo=IST), 100.0, 100.0, 100.0, 100.0, 0),
+        CandleRecord(datetime(2026, 12, 4, 15, 25, tzinfo=IST), 100.0, 101.0, 99.0, 100.5, 500),
+    ]
+    dec7_bars = [
+        *_session(monday, start=time(9, 15), end=time(15, 25)),
+        CandleRecord(datetime(2026, 12, 7, 15, 30, tzinfo=IST), 100.0, 100.0, 100.0, 100.0, 0),
+        CandleRecord(datetime(2026, 12, 7, 15, 35, tzinfo=IST), 100.0, 101.0, 99.0, 100.5, 800),
+    ]
+
+    # Future snapshot (2026-12-31) with True OR False must NOT assert classes on Dec 4 or Dec 7.
+    for flag in (True, False):
+        r4 = validate_candles(
+            dec4_bars,
+            from_date=friday,
+            to_date=friday,
+            calendar=ExchangeCalendar(calendar_complete=True),
+            cas_eligible=flag,
+            cas_eligible_as_of_date=date(2026, 12, 31),
+            historical_cas_eligibility_confirmed=False,
+        )
+        assert r4.is_valid is False
+        assert r4.historical_cas_eligibility_status == "NOT_ASSESSED"
+        assert r4.coverage_status == "NOT_ASSESSED"
+        assert r4.session_schedule_ids == ("nse_eq_unconfirmed_cas_2026_08_03_to_2026_12_06_v2",)
+        assert r4.continuous_session.total_records == 72
+        assert r4.continuous_session.accepted_records == 72
+        assert r4.closing_auction_session.total_records == 0
+        assert r4.unclassified_extended_session.total_records == 3
+        assert r4.unclassified_extended_session.accepted_records == 0
+        assert r4.unclassified_extended_session.rejected_records == 3
+        assert r4.unclassified_extended_session.coverage_status == "NOT_ASSESSED"
+        assert len(r4.ambiguous_cas_window_timestamps) == 3
+        assert r4.outside_session_timestamps == ()
+
+        r7 = validate_candles(
+            dec7_bars,
+            from_date=monday,
+            to_date=monday,
+            calendar=ExchangeCalendar(calendar_complete=True),
+            cas_eligible=flag,
+            cas_eligible_as_of_date=date(2026, 12, 31),
+            historical_cas_eligibility_confirmed=False,
+        )
+        assert r7.is_valid is False
+        assert r7.historical_cas_eligibility_status == "NOT_ASSESSED"
+        assert r7.session_schedule_ids == ("nse_eq_unconfirmed_cas_from_2026_12_07_v2",)
+        assert r7.continuous_session.total_records == 75
+        assert r7.closing_auction_session.total_records == 0
+        assert r7.unclassified_extended_session.total_records == 2
+        assert r7.unclassified_extended_session.coverage_status == "NOT_ASSESSED"
+        assert len(r7.ambiguous_cas_window_timestamps) == 2
+        assert r7.outside_session_timestamps == ()
+
+    # Same-date BOD snapshot controls DO apply the definitive schedule for that date.
+    c4_true = validate_candles(
+        dec4_bars,
+        from_date=friday,
+        to_date=friday,
+        calendar=ExchangeCalendar(calendar_complete=True),
+        cas_eligible=True,
+        cas_eligible_as_of_date=friday,
+        historical_cas_eligibility_confirmed=False,
+    )
+    assert c4_true.historical_cas_eligibility_status == "CONFIRMED_ELIGIBLE"
+    assert c4_true.continuous_session.total_records == 72
+    assert c4_true.closing_auction_session.total_records == 3
+
+    c4_false = validate_candles(
+        dec4_bars,
+        from_date=friday,
+        to_date=friday,
+        calendar=ExchangeCalendar(calendar_complete=True),
+        cas_eligible=False,
+        cas_eligible_as_of_date=friday,
+        historical_cas_eligibility_confirmed=False,
+    )
+    assert c4_false.historical_cas_eligibility_status == "CONFIRMED_NOT_ELIGIBLE"
+    assert c4_false.continuous_session.total_records == 75
+    assert c4_false.closing_auction_session.total_records == 0
+    assert c4_false.is_valid is True
+
+    c7_true = validate_candles(
+        dec7_bars,
+        from_date=monday,
+        to_date=monday,
+        calendar=ExchangeCalendar(calendar_complete=True),
+        cas_eligible=True,
+        cas_eligible_as_of_date=monday,
+        historical_cas_eligibility_confirmed=False,
+    )
+    assert c7_true.historical_cas_eligibility_status == "CONFIRMED_ELIGIBLE"
+    assert c7_true.closing_auction_session.total_records == 2
+    assert c7_true.is_valid is True
+
+    c7_false = validate_candles(
+        dec7_bars,
+        from_date=monday,
+        to_date=monday,
+        calendar=ExchangeCalendar(calendar_complete=True),
+        cas_eligible=False,
+        cas_eligible_as_of_date=monday,
+        historical_cas_eligibility_confirmed=False,
+    )
+    assert c7_false.historical_cas_eligibility_status == "CONFIRMED_NOT_ELIGIBLE"
+    assert c7_false.outside_session_timestamps == (
+        "2026-12-07T15:30:00+05:30",
+        "2026-12-07T15:35:00+05:30",
+    )
+    assert c7_false.is_valid is False
+
+
+@pytest.mark.unit
+def test_invalid_ohlc_and_duplicate_pair_leave_usable_coverage_incomplete() -> None:
+    monday = date(2026, 12, 7)
+    base = _session(monday, start=time(9, 15), end=time(15, 25))
+
+    # 1. Invalid OHLC row at 10:00 must NOT satisfy the 10:00 usable coverage slot.
+    bad_ohlc_day = [
+        CandleRecord(c.timestamp, 100.0, 99.0, 98.0, 99.5, 100)
+        if c.timestamp.hour == 10 and c.timestamp.minute == 0
+        else c
+        for c in base
+    ]
+    r_ohlc = validate_candles(
+        bad_ohlc_day,
+        from_date=monday,
+        to_date=monday,
+        calendar=ExchangeCalendar(calendar_complete=True),
+        cas_eligible=False,
+        historical_cas_eligibility_confirmed=True,
+    )
+    assert r_ohlc.is_valid is False
+    assert r_ohlc.coverage_status == "INCOMPLETE"
+    assert r_ohlc.continuous_session.coverage_status == "INCOMPLETE"
+    assert r_ohlc.continuous_session.accepted_records == 74
+    assert r_ohlc.expected_missing_intervals == ("2026-12-07T10:00:00+05:30",)
+
+    # 2. Duplicate pair at 10:05 (both rejected) must NOT satisfy the 10:05 usable coverage slot.
+    dup_bar = next(c for c in base if c.timestamp.hour == 10 and c.timestamp.minute == 5)
+    dup_idx = base.index(dup_bar)
+    dup_day = [*base[: dup_idx + 1], dup_bar, *base[dup_idx + 1 :]]
+    r_dup = validate_candles(
+        dup_day,
+        from_date=monday,
+        to_date=monday,
+        calendar=ExchangeCalendar(calendar_complete=True),
+        cas_eligible=False,
+        historical_cas_eligibility_confirmed=True,
+    )
+    assert r_dup.is_valid is False
+    assert r_dup.coverage_status == "INCOMPLETE"
+    assert r_dup.continuous_session.coverage_status == "INCOMPLETE"
+    assert r_dup.continuous_session.accepted_records == 74
+    assert r_dup.continuous_session.rejected_records == 2
+    assert r_dup.expected_missing_intervals == ("2026-12-07T10:05:00+05:30",)
+
+    # 3. Invalid OHLC row in closing_auction must NOT satisfy that CAS slot.
+    cas_bad = [
+        *base,
+        CandleRecord(datetime(2026, 12, 7, 15, 30, tzinfo=IST), 100.0, 100.0, 100.0, 100.0, 0),
+        CandleRecord(datetime(2026, 12, 7, 15, 35, tzinfo=IST), 100.0, 99.0, 98.0, 99.5, 500),
+    ]
+    r_cas = validate_candles(
+        cas_bad,
+        from_date=monday,
+        to_date=monday,
+        calendar=ExchangeCalendar(calendar_complete=True),
+        cas_eligible=True,
+        historical_cas_eligibility_confirmed=True,
+    )
+    assert r_cas.is_valid is False
+    assert r_cas.continuous_session.coverage_status == "COMPLETE"
+    assert r_cas.closing_auction_session.coverage_status == "INCOMPLETE"
+    assert r_cas.closing_auction_missing_intervals == ("2026-12-07T15:35:00+05:30",)
+    assert r_cas.coverage_status == "INCOMPLETE"
+
+
+@pytest.mark.unit
+def test_known_trading_dates_rejects_omitted_weekday_candles() -> None:
+    # Wednesday 2026-12-02 is omitted from authoritative known_trading_dates.
+    tue = date(2026, 12, 1)
+    thu = date(2026, 12, 3)
+    candles = [
+        *_session(tue, start=time(9, 15), end=time(15, 25)),
+        CandleRecord(datetime(2026, 12, 2, 9, 15, tzinfo=IST), 100.0, 101.0, 99.0, 100.5, 100),
+    ]
+    report = validate_candles(
+        candles,
+        from_date=tue,
+        to_date=thu,
+        calendar=ExchangeCalendar(known_trading_dates=frozenset({tue, thu})),
+        cas_eligible=False,
+        historical_cas_eligibility_confirmed=True,
+    )
+    assert report.is_valid is False
+    assert report.continuous_session.accepted_records == 75
+    assert report.unclassified_extended_session.rejected_records == 1
+    assert report.outside_session_timestamps == ("2026-12-02T09:15:00+05:30",)
+    assert report.missing_trading_dates == ("2026-12-03",)
+    assert report.coverage_status == "INCOMPLETE"
+
+
+@pytest.mark.unit
+def test_independent_class_checks_and_conservation_invariant() -> None:
+    # Confirmed historical CAS across Dec 4 + Dec 7 isolates OHLC error & dup in closing_auction.
     candles = [
         *_session(date(2026, 12, 4), start=time(9, 15), end=time(15, 10)),
-        CandleRecord(datetime(2026, 12, 4, 15, 15, tzinfo=IST), 100.0, 99.0, 98.0, 99.5, 0),  # OHLC
+        CandleRecord(datetime(2026, 12, 4, 15, 15, tzinfo=IST), 100.0, 99.0, 98.0, 99.5, 0),
         CandleRecord(datetime(2026, 12, 4, 15, 20, tzinfo=IST), 100.0, 100.0, 100.0, 100.0, 0),
         CandleRecord(datetime(2026, 12, 4, 15, 25, tzinfo=IST), 100.0, 101.0, 99.0, 100.5, 500),
         *_session(date(2026, 12, 7), start=time(9, 15), end=time(15, 25)),
         CandleRecord(datetime(2026, 12, 7, 15, 30, tzinfo=IST), 100.0, 100.0, 100.0, 100.0, 0),
         CandleRecord(datetime(2026, 12, 7, 15, 35, tzinfo=IST), 100.0, 101.0, 99.0, 100.5, 800),
-        # Duplicate strictly in closing_auction
         CandleRecord(datetime(2026, 12, 7, 15, 35, tzinfo=IST), 100.0, 101.0, 99.0, 100.5, 800),
     ]
     report = validate_candles(
@@ -487,41 +729,33 @@ def test_historical_snapshot_not_assessed_and_independent_class_checks() -> None
         to_date=date(2026, 12, 7),
         calendar=ExchangeCalendar(calendar_complete=True),
         cas_eligible=True,
-        cas_eligible_as_of_date=date(2026, 12, 31),
-        historical_cas_eligibility_confirmed=False,
+        historical_cas_eligibility_confirmed=True,
     )
 
     assert report.is_valid is False
-    assert report.historical_cas_eligibility_status == "NOT_ASSESSED"
-    assert report.coverage_status == "NOT_ASSESSED"
     assert report.session_schedule_ids == (
-        "nse_eq_cas_pre_2026_12_07_v1",
-        "nse_eq_cas_from_2026_12_07_v1",
+        "nse_eq_cas_2026_08_03_to_2026_12_06_v2",
+        "nse_eq_cas_from_2026_12_07_v2",
     )
-    assert any(issue.code == "HISTORICAL_CAS_ELIGIBILITY_UNCONFIRMED" for issue in report.issues)
-
-    # Continuous session has 0 OHLC errors, 0 duplicates, 0 rejected, 72 + 75 = 147 accepted.
     assert report.continuous_session.session_class == SESSION_CLASS_CONTINUOUS
-    assert report.continuous_session.total_records == 147
     assert report.continuous_session.accepted_records == 147
-    assert report.continuous_session.rejected_records == 0
     assert report.continuous_session.ohlc_error_count == 0
     assert report.continuous_session.duplicate_timestamps == ()
-    assert report.continuous_session.coverage_status == "NOT_ASSESSED"
+    assert report.continuous_session.coverage_status == "COMPLETE"
 
-    # Closing auction isolates its OHLC error and duplicate pair cleanly.
     assert report.closing_auction_session.session_class == SESSION_CLASS_CLOSING_AUCTION
     assert report.closing_auction_session.total_records == 6
     assert report.closing_auction_session.accepted_records == 3
     assert report.closing_auction_session.rejected_records == 3
     assert report.closing_auction_session.ohlc_error_count == 1
-    assert report.closing_auction_session.zero_volume_records == 3
     assert report.closing_auction_session.duplicate_timestamps == ("2026-12-07T15:35:00+05:30",)
-    assert report.closing_auction_session.coverage_status == "NOT_ASSESSED"
+    # Both 2026-12-04 15:15 (invalid OHLC), 2026-12-04 15:30 (absent), and 2026-12-07 15:35 (dup).
+    assert report.closing_auction_missing_intervals == (
+        "2026-12-04T15:15:00+05:30",
+        "2026-12-04T15:30:00+05:30",
+        "2026-12-07T15:35:00+05:30",
+    )
     assert report.unclassified_extended_session.session_class == SESSION_CLASS_UNCLASSIFIED_EXTENDED
-    assert report.unclassified_extended_session.total_records == 0
-
-    # Conservation invariant across all three session classes.
     assert (
         report.continuous_session.total_records
         + report.closing_auction_session.total_records

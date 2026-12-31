@@ -22,15 +22,15 @@ Reference documentation:
 - **Dynamic CAS eligibility:** Upstox publishes `cas_eligible` dynamically on the BOD JSON and explicitly recommends reading it rather than hardcoding a static symbol list. Phase 1 parses `cas_eligible` strictly as tri-state (`True`/`False` when JSON boolean, `None` when absent/null/malformed, accompanied by `cas_eligible_status`). In the `2026-12-31` `NSE.json.gz` snapshot (`2,845` NSE EQ rows), `225` rows set `cas_eligible: true` and `2,620` omitted the field (never coerced to `false`).
 - **Primary identity:** `instrument_key` matching `NSE_EQ|<ISIN>` AND verified present in the filtered master (prefix alone is insufficient because debt/ETF rows also share `NSE_EQ|`). `exchange_token` is descriptive metadata only.
 
-### 1b. Closing Auction Session (CAS) Date-Effective Schedule
+### 1b. Closing Auction Session (CAS) Date-Effective Schedule (`v2.0`)
 
-Effective **`2026-12-07`** (NSE Circular `NSE/CMTR/77355`, Upstox revised-timings notice):
+Key effective dates (per [Upstox CAS announcement](https://upstox.com/developer/api-documentation/announcements/closing-auction-session/), [Upstox revised timings](https://upstox.com/announcements/revised-timings/), and NSE Circular `NSE/CMTR/77355`):
 
-- **Non-CAS NSE cash equities (`nse_eq_non_cas_v1`):** Continuous trading `09:15–15:30 IST` (`09:15..15:25` 5m bar-start slots).
-- **CAS-eligible equities through `2026-12-06` (`nse_eq_cas_pre_2026_12_07_v1`):** Continuous trading until `15:15 IST` (`09:15..15:10`, 72 bars); CAS `15:15–15:35 IST` (`15:15..15:30`, 4 bar-start slots).
-- **CAS-eligible equities effective `2026-12-07` (`nse_eq_cas_from_2026_12_07_v1`):** Continuous trading until `15:30 IST` (`09:15..15:25`, 75 bars); CAS `15:30–15:40 IST` (`15:30..15:35`, 2 bar-start slots).
-
-**Snapshot vs. historical caveat:** A current BOD `cas_eligible` snapshot proves eligibility only for its own `downloaded_at` date — **not** for past dates. Phase 1 marks historical eligibility `NOT_ASSESSED` unless confirmed by the caller for the evaluated date(s). Unknown/missing/malformed `cas_eligible` never enables `closing_auction` classification (`15:30+` remains rejected as `unclassified_extended`).
+- **Pre-CAS era through `2026-08-02` (`nse_eq_pre_cas_v2`):** CAS did not exist. All NSE cash equities traded `09:15–15:30 IST` (`09:15..15:25` 5m bar-start slots, `NOT_APPLICABLE`).
+- **Confirmed non-CAS equities from `2026-08-03` (`nse_eq_non_cas_v2`):** Continuous trading `09:15–15:30 IST` (`09:15..15:25`).
+- **Confirmed CAS-eligible equities `2026-08-03`–`2026-12-06` (`nse_eq_cas_2026_08_03_to_2026_12_06_v2`):** Continuous trading until `15:15 IST` (`09:15..15:10`, 72 bars); CAS `15:15–15:35 IST` (`15:15..15:30`, 4 bar-start slots).
+- **Confirmed CAS-eligible equities from `2026-12-07` (`nse_eq_cas_from_2026_12_07_v2`):** Continuous trading until `15:30 IST` (`09:15..15:25`, 75 bars); CAS `15:30–15:40 IST` (`15:30..15:35`, 2 bar-start slots).
+- **Unconfirmed historical eligibility from `2026-08-03` (`nse_eq_unconfirmed_cas_*_v2`):** A current BOD `cas_eligible` snapshot proves eligibility only for its own `downloaded_at` date — **not** for past dates. Without date-specific confirmation, only the guaranteed-continuous window is classified as `continuous`; the differing window (`15:15..15:30` before `2026-12-07`, `15:30..15:35` from `2026-12-07`) is held in `unclassified_extended` (`ambiguous_cas_window_timestamps`, `UNCONFIRMED_CAS_WINDOW_NOT_ASSESSED`) rather than asserted as confirmed `continuous` or `closing_auction`.
 
 **Observed sample note (no speculation):** In local `RELIANCE` and `INFY` `2026-12-01..2026-12-10` V3 responses (`608` bars each, newest-first):
 - On `2026-12-01..2026-12-04` (`75` bars/day ending at `15:25`, no `15:30` bar), `15:15` and `15:20` carried `volume=0` and flat OHLC matching `15:10` close, while `15:25` carried high volume and a price move.

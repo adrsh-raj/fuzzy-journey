@@ -51,17 +51,19 @@ Parsed from Upstox V3 `data.candles` rows:
 | `volume` | `5` | int | Traded volume (`>= 0`, `bool` rejected; `0` is counted per class, not rejected) |
 | `open_interest` | `6` (optional) | int \| null | Open interest when returned (`>= 0` if present) |
 
-Phase 1 uses versioned, date-effective NSE cash-equity schedules (`SESSION_CLASSIFICATION_VERSION = "1.0"`) in `src/fuzzy_journey/data/validation/schedules.py`. All times below are **5-minute bar-start timestamps** in IST (`Asia/Kolkata`):
+Phase 1 uses versioned, date-effective NSE cash-equity schedules (`SESSION_CLASSIFICATION_VERSION = "2.0"`) in `src/fuzzy_journey/data/validation/schedules.py`. All times below are **5-minute bar-start timestamps** in IST (`Asia/Kolkata`):
 
-| `schedule_id` | Effective Window | `continuous` Bar-Start Slots | `closing_auction` Bar-Start Slots | Source |
+| `schedule_id` | Effective Window | `continuous` Bar-Start Slots | `closing_auction` / Ambiguous Window | Source |
 |---|---|---|---|---|
-| `nse_eq_non_cas_v1` | All dates (`cas_eligible=False`) | `09:15`–`15:25` (75 bars; wall-clock `09:15–15:30`) | None (`NOT_APPLICABLE`) | Regular NSE cash-equity CTS |
-| `nse_eq_cas_pre_2026_12_07_v1` | Through `2026-12-06` (`cas_eligible=True`) | `09:15`–`15:10` (72 bars; wall-clock `09:15–15:15`) | `15:15`–`15:30` (4 slots; wall-clock `15:15–15:35`) | Upstox revised-timings notice |
-| `nse_eq_cas_from_2026_12_07_v1` | From `2026-12-07` (`cas_eligible=True`) | `09:15`–`15:25` (75 bars; wall-clock `09:15–15:30`) | `15:30`–`15:35` (2 slots; wall-clock `15:30–15:40`) | NSE Circular `NSE/CMTR/77355` (2026-11-06) & Upstox notices |
-| `nse_eq_unknown_cas_v1` | All dates (`cas_eligible=None`) | `09:15`–`15:25` (75 bars) | None (`NOT_ASSESSED`; `15:30+` rejected) | Conservative fallback when BOD eligibility is missing/malformed |
-| `special_session_override_v1` | Explicit date override | Caller-supplied `[start, end]` | None | `ExchangeCalendar.special_sessions` |
+| `nse_eq_pre_cas_v2` | Through `2026-08-02` (all equities) | `09:15`–`15:25` (75 bars) | None (`NOT_APPLICABLE`; CAS launched `2026-08-03`) | Upstox CAS launch notice |
+| `nse_eq_non_cas_v2` | From `2026-08-03` (confirmed `cas_eligible=False`) | `09:15`–`15:25` (75 bars) | None (`NOT_APPLICABLE`) | Regular NSE cash-equity CTS |
+| `nse_eq_cas_2026_08_03_to_2026_12_06_v2` | `2026-08-03`–`2026-12-06` (confirmed `cas_eligible=True`) | `09:15`–`15:10` (72 bars) | `closing_auction`: `15:15`–`15:30` (wall-clock `15:15–15:35`) | Upstox CAS & revised-timings notices |
+| `nse_eq_cas_from_2026_12_07_v2` | From `2026-12-07` (confirmed `cas_eligible=True`) | `09:15`–`15:25` (75 bars) | `closing_auction`: `15:30`–`15:35` (wall-clock `15:30–15:40`) | NSE Circular `NSE/CMTR/77355` (2026-11-06) |
+| `nse_eq_unconfirmed_cas_2026_08_03_to_2026_12_06_v2` | `2026-08-03`–`2026-12-06` (`NOT_ASSESSED`) | `09:15`–`15:10` (72 bars guaranteed) | Ambiguous `15:15`–`15:30` held in `unclassified_extended` | Conservative unconfirmed fallback |
+| `nse_eq_unconfirmed_cas_from_2026_12_07_v2` | From `2026-12-07` (`NOT_ASSESSED`) | `09:15`–`15:25` (75 bars guaranteed) | Ambiguous `15:30`–`15:35` held in `unclassified_extended` | Conservative unconfirmed fallback |
+| `special_session_override_v2` | Explicit date override | Caller-supplied `[start, end]` | None | `ExchangeCalendar.special_sessions` |
 
-Every candle is classified distinctly into `continuous`, `closing_auction`, or `unclassified_extended`. Auction bars are **never** merged into continuous slots. Bars classified as `unclassified_extended` (including `15:30`/`15:35` for non-CAS or unknown-eligibility equities, weekends/holidays, and timestamps outside both windows) are **rejected** with `OUTSIDE_REGULAR_SESSION`. Raw OHLCV rows and provider bytes remain unmodified.
+Every candle is classified distinctly into `continuous`, `closing_auction`, or `unclassified_extended`. Definitive CAS or non-CAS schedules apply on/after `2026-08-03` **only** when eligibility is confirmed for that trading date (`historical_cas_eligibility_confirmed=True` or `cas_eligible_as_of_date == trading_date` with boolean `cas_eligible`). Otherwise differing-window bars are held in `unclassified_extended` and tracked in `ambiguous_cas_window_timestamps` (`UNCONFIRMED_CAS_WINDOW_NOT_ASSESSED`), separate from hard out-of-session rejections (`outside_session_timestamps`, `OUTSIDE_REGULAR_SESSION`). Usable coverage and missing-interval slots count **accepted, unique, fully valid** rows only (after OHLCV checks and duplicate rejection). `ExchangeCalendar.known_trading_dates` is applied consistently to both per-candle classification and coverage enumeration. Raw OHLCV rows and provider bytes remain unmodified.
 
 ## 4. Provenance Manifest (`<data_dir>/manifests/*.json`)
 
@@ -82,7 +84,7 @@ Every candle is classified distinctly into `continuous`, `closing_auction`, or `
 | `corporate_action_adjustment_status` | string | `"unconfirmed"` |
 | `provenance` | string | Source description and private-research usage note |
 | `raw_file_path` | string | Path relative to selected `output_dir` |
-| `session_classification_version` | string \| null | Schedule/classification version (`"1.0"` for historical manifests) |
+| `session_classification_version` | string \| null | Schedule/classification version (`"2.0"` for historical manifests) |
 | `session_schedule_ids` | list[str] | Unique versioned schedule IDs applied across the requested/observed dates |
 | `session_schedule_sources` | list[str] | Official source references/URLs for each applied schedule |
 | `cas_eligible_at_retrieval` | bool \| null | Tri-state BOD `cas_eligible` value observed at retrieval |
@@ -108,14 +110,15 @@ Every candle is classified distinctly into `continuous`, `closing_auction`, or `
 | `missing_trading_dates` | list[str] | Expected trading dates (or absent weekdays when calendar is unverified) lacking valid `continuous` bars |
 | `duplicate_timestamps` | list[str] | Colliding timestamps across all classes (all colliding rows excluded from `accepted_records`) |
 | `off_grid_timestamps` | list[str] | Timestamps failing 5-minute grid alignment |
-| `outside_session_timestamps` | list[str] | Timestamps classified as `unclassified_extended` (rejected as errors) |
-| `expected_missing_intervals` | list[str] | Missing `continuous` 5-minute slots only (never includes CAS slots; never auto-filled) |
-| `closing_auction_missing_intervals` | list[str] | Missing `closing_auction` 5-minute slots tracked separately (never auto-filled) |
-| `session_classification_version` | string | `"1.0"` |
+| `outside_session_timestamps` | list[str] | Hard out-of-session timestamps (rejected with `OUTSIDE_REGULAR_SESSION`) |
+| `ambiguous_cas_window_timestamps` | list[str] | Differing CAS-vs-non-CAS window timestamps held in `unclassified_extended` when historical eligibility is `NOT_ASSESSED` (`UNCONFIRMED_CAS_WINDOW_NOT_ASSESSED`) |
+| `expected_missing_intervals` | list[str] | Missing `continuous` 5-minute slots computed from accepted, unique, valid rows only (never auto-filled) |
+| `closing_auction_missing_intervals` | list[str] | Missing `closing_auction` 5-minute slots computed from accepted, unique, valid rows only (never auto-filled) |
+| `session_classification_version` | string | `"2.0"` |
 | `session_schedule_ids` | list[str] | Unique schedule IDs evaluated |
 | `session_schedule_sources` | list[str] | Official schedule source strings/URLs |
 | `cas_eligible` / `cas_eligible_status` / `cas_eligible_as_of_date` | mixed | Snapshot BOD eligibility metadata |
-| `historical_cas_eligibility_status` | string | `"CONFIRMED_ELIGIBLE"`, `"CONFIRMED_NOT_ELIGIBLE"`, `"MIXED"`, or `"NOT_ASSESSED"` |
+| `historical_cas_eligibility_status` | string | `"NOT_APPLICABLE"`, `"CONFIRMED_ELIGIBLE"`, `"CONFIRMED_NOT_ELIGIBLE"`, `"MIXED"`, or `"NOT_ASSESSED"` |
 | `continuous_session` | `SessionClassReport` | Independent stats for `continuous` bars |
 | `closing_auction_session` | `SessionClassReport` | Independent stats for `closing_auction` bars |
 | `unclassified_extended_session` | `SessionClassReport` | Independent stats for `unclassified_extended` bars |
@@ -123,6 +126,6 @@ Every candle is classified distinctly into `continuous`, `closing_auction`, or `
 
 Each `SessionClassReport` contains: `session_class`, `total_records`, `accepted_records`, `rejected_records`, `zero_volume_records`, `ohlc_error_count`, `duplicate_timestamps`, `off_grid_timestamps`, `first_timestamp`, `last_timestamp`, `observed_dates`, `expected_missing_intervals`, and `coverage_status`.
 
-Key error codes: `NO_DATA`, `INVALID_TIMESTAMP_TYPE`, `MISSING_TIMEZONE`, `UNEXPECTED_TIMEZONE`, `OFF_INTERVAL_BOUNDARY`, `OUTSIDE_REGULAR_SESSION`, `INVALID_PRICE`, `HIGH_BELOW_OPEN_CLOSE`, `LOW_ABOVE_OPEN_CLOSE`, `HIGH_BELOW_LOW`, `INVALID_VOLUME`, `INVALID_OPEN_INTEREST`, `NOT_CHRONOLOGICAL`, `DUPLICATE_TIMESTAMP`, `MISSING_TRADING_DAY`.
+Key error codes: `NO_DATA`, `INVALID_TIMESTAMP_TYPE`, `MISSING_TIMEZONE`, `UNEXPECTED_TIMEZONE`, `OFF_INTERVAL_BOUNDARY`, `OUTSIDE_REGULAR_SESSION`, `UNCONFIRMED_CAS_WINDOW_NOT_ASSESSED`, `INVALID_PRICE`, `HIGH_BELOW_OPEN_CLOSE`, `LOW_ABOVE_OPEN_CLOSE`, `HIGH_BELOW_LOW`, `INVALID_VOLUME`, `INVALID_OPEN_INTEREST`, `NOT_CHRONOLOGICAL`, `DUPLICATE_TIMESTAMP`, `MISSING_TRADING_DAY`.
 
 Key warning codes: `MISSING_INTRADAY_INTERVALS` (`continuous`), `MISSING_CLOSING_AUCTION_INTERVALS` (`closing_auction`), `MISSING_OR_UNVERIFIED_TRADING_DAY`, `CAS_ELIGIBILITY_UNKNOWN`, `HISTORICAL_CAS_ELIGIBILITY_UNCONFIRMED`.

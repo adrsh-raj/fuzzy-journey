@@ -177,8 +177,8 @@ def test_manifest_persists_session_schedule_metadata_and_keeps_raw_bytes_unchang
     manifest_json = json.loads(result.manifest_path.read_text(encoding="utf-8"))
     assert manifest_json["session_classification_version"] == SESSION_CLASSIFICATION_VERSION
     assert manifest_json["session_schedule_ids"] == [
-        "nse_eq_cas_pre_2026_12_07_v1",
-        "nse_eq_cas_from_2026_12_07_v1",
+        "nse_eq_unconfirmed_cas_2026_08_03_to_2026_12_06_v2",
+        "nse_eq_unconfirmed_cas_from_2026_12_07_v2",
     ]
     assert len(manifest_json["session_schedule_sources"]) == 2
     assert manifest_json["cas_eligible_at_retrieval"] is True
@@ -187,9 +187,13 @@ def test_manifest_persists_session_schedule_metadata_and_keeps_raw_bytes_unchang
     assert manifest_json["historical_cas_eligibility_status"] == "NOT_ASSESSED"
     assert manifest_json["source_commit_sha"] == "deadbeef" * 5
     vr = result.validation_report
+    assert vr.is_valid is False
     assert vr.received_order == "descending"
     assert vr.sorted_for_validation is True
-    assert vr.continuous_session.total_records == 147  # 72 + 75
-    assert vr.closing_auction_session.total_records == 5  # 3 + 2
-    assert vr.unclassified_extended_session.total_records == 0
+    assert vr.continuous_session.total_records == 147  # 72 + 75 guaranteed continuous
+    assert vr.closing_auction_session.total_records == 0  # not asserted when NOT_ASSESSED
+    assert vr.unclassified_extended_session.total_records == 5  # 3 + 2 differing windows
+    assert vr.unclassified_extended_session.coverage_status == "NOT_ASSESSED"
+    assert len(vr.ambiguous_cas_window_timestamps) == 5
+    assert vr.outside_session_timestamps == ()
     assert vr.coverage_status == "NOT_ASSESSED"
