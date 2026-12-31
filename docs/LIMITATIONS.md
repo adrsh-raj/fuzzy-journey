@@ -1,46 +1,45 @@
-# Phase 0 Limitations and Architecture Mapping
+# Phase 1 Limitations and Scope Mapping
 
-## Implemented in Phase 0
+## Current Phase Status
 
-- Repository scaffolding (`README.md`, `pyproject.toml`, `uv.lock`, `.python-version`, `.gitignore`, `.env.example`).
-- Initial package skeleton under `src/fuzzy_journey/`.
-- Zero-runtime-dependency configuration loader with validation, `.env` parsing (no shell expansion), `SecretValue` wrapper, `safe_summary()`, and `SecretRedactingFilter`.
-- Unit and integration tests under `tests/unit/` and `tests/integration/`.
-- GitHub Actions CI workflow (`.github/workflows/ci.yml`).
-- Linux setup and limitations documentation (`docs/`).
+- **Phase 0 (Repository Foundation):** Completed and merged into `main` via PR #1 (`ed5d0d8`).
+- **Phase 1 (Data-Source and Instrument Foundation):** Authorized / In progress.
+- **Phases 2–8:** Not started; require separate owner authorization.
 
-## Explicitly Not Implemented (Prohibited in Phase 0)
+## Implemented in Phase 1
 
-- No Upstox or Angel One API integration.
-- No NSE market-data downloading, scraping, or dataset storage.
-- No broker login or live order placement (`FUZZY_JOURNEY_LIVE_TRADING_ENABLED=true` is rejected).
-- No trading signals, setup detectors, or strategy logic.
-- No technical indicators or feature calculations.
-- No ML model training or probability calibration.
-- No PostgreSQL / TimescaleDB implementation or database server deployment.
-- No backtesting engine, human-review interface, or monitoring outputs.
-- No F&O, options, futures, commodities, or crypto support.
+- Extended `AppConfig` with `upstox_access_token` (`SecretValue`), HTTPS-validated Upstox endpoints, and `discover_credential_env_vars()` (names and presence booleans only).
+- Added `configs/instruments.yaml` (provisional 10-symbol NSE cash-equity watchlist, zero hardcoded ISINs/keys).
+- Implemented `src/fuzzy_journey/data/`:
+  - `models.py` (immutable records for instruments, candles, provider metadata, manifests).
+  - `instruments/` (bounded gzip JSON parsing, strict `NSE_EQ`/`EQ`/`NSE` filtering, watchlist loader, unique symbol resolution).
+  - `providers/` (`MarketDataProvider` protocol and read-only `UpstoxProvider` with V3 contract validation, timeouts, `follow_redirects=False`, bounded `429`/`5xx` retries, immediate `401`/`403` stop, redacted errors).
+  - `validation/` (12-check candle validator, weekend/holiday-aware intraday gap reporting, no auto-fill, no silent drop).
+  - `ingestion/` (atomic raw persistence, SHA256 checksums, manifests, validation report JSON).
+- Added `scripts/fetch_sample_history.py` (supports public `--instruments-only` and local-only `--smoke-test`).
+- Added unit and mocked HTTP integration tests (no live credentials in CI).
+- Added `docs/UPSTOX_INTEGRATION.md`, `docs/DATA_DICTIONARY.md`, and `docs/DATA_LICENSE_AND_PROVENANCE.md`.
 
-All non-config subpackages (`data`, `features`, `signals`, `backtest`, `evaluation`, `human_review`, `reporting`) contain **docstring-only module markers** and provide no functional implementation.
+## Explicitly Not Implemented (Prohibited in Phase 1)
 
-## Mapping Against `ARCHITECTURE.md`
+- No feature engine (RSI, EMA, MACD, ATR, VWAP).
+- No signal engine or BUY/SELL recommendations.
+- No ML/deep-learning/RL models or strategy optimization.
+- No backtesting engine or human-review interface.
+- No PostgreSQL / TimescaleDB or Phase 2 canonical pipeline.
+- No WebSocket live streaming, historical order-book reconstruction, or OAuth login/token refresh.
+- No live order placement, automated trading, F&O, or commodities.
 
-`ARCHITECTURE.md` remains unmodified. The following items from its proposed layout (Section 4) are intentionally deferred until their authorized phases:
-
-| Proposed Path in `ARCHITECTURE.md` | Status in Phase 0 | Planned Phase |
-|---|---|---|
-| `src/fuzzy_journey/data/{providers,ingestion,validation,storage}/` | Deferred (only `data/__init__.py` exists) | Phases 1–2 |
-| `configs/{instruments,strategy}.yaml` | Deferred | Phases 1 & 4 |
-| `docs/{DATA_DICTIONARY,DATA_LICENSE_AND_PROVENANCE,BACKTESTING_POLICY}.md` | Deferred | Phases 1–2 & 5 |
-| `docs/DECISIONS/` | Deferred | As architecture decisions arise |
-| `tests/regression/` | Deferred | Phase 2+ |
-| `scripts/`, `reports/` | Deferred | Phase 1+ / runtime output |
+Packages `features`, `signals`, `backtest`, `evaluation`, `human_review`, and `reporting` remain **docstring-only placeholders**.
 
 ## Known Limitations & Unverified Items
 
-- **Python 3.12 not verified:** Only Python `3.11` (`>=3.11,<3.12`) is pinned and verified locally and in CI.
-- **Minimal container timezone data:** `load_config` relies on system IANA timezone data for `ZoneInfo("Asia/Kolkata")`. Minimal containers lacking `tzdata` will raise `ConfigurationError`.
-- **`.env` parser scope:** `load_env_file` intentionally rejects inline `#` comments, multiline values, and `$VAR` expansion to avoid corrupting secret values or evaluating shell syntax.
-- **Secret redaction boundary:** `SecretRedactingFilter` masks configured secret strings in formatted log messages and pre-rendered `exc_text`, but callers must still avoid placing raw secrets directly into custom exception messages or unformatted tracebacks.
-- **No `pip` lockfile:** Exact dependency hashes are locked in `uv.lock` (used by CI). Installing via `pip install -e ".[dev]"` resolves compatible version ranges from `pyproject.toml`.
-- **Phase 1 not started:** Owner authorization is required before any Phase 1 work begins.
+- **Live authenticated Historical Candle V3 fetch:** Depends on a local bearer token (`FUZZY_JOURNEY_UPSTOX_ACCESS_TOKEN` or `UPSTOX_ACCESS_TOKEN`). When unavailable, authenticated acceptance gates remain `NOT VERIFIED`.
+- **Corporate-action adjustment policy:** Recorded as `unconfirmed` until empirically checked against known split/bonus ex-dates.
+- **Exchange holiday calendar:** `validate_candles()` accepts an explicit `holidays: frozenset[date]` argument, but Phase 1 does not bundle an official NSE holiday calendar. Unconfigured holidays or partial sessions (e.g., Muhurat trading) may appear as `MISSING_INTRADAY_INTERVALS` warnings if a date contains partial bars.
+- **Timestamp bar-convention:** Regular NSE session checks assume bar-start timestamps (`09:15`–`15:25` IST for 5m bars), matching Upstox's documented example.
+- **Descending provider ordering:** If Upstox returns candles newest-first, raw bytes are preserved verbatim while a sorted copy is validated with `received_order="descending"` and `sorted_for_validation=True` recorded explicitly.
+- **Python 3.12:** NOT VERIFIED (only Python `3.11` is pinned and tested).
+- **Minimal container timezone data:** `ZoneInfo("Asia/Kolkata")` depends on OS `tzdata`.
+- **GitHub Actions Node.js 20 annotation:** `actions/checkout@v4`, `actions/setup-python@v5`, and `astral-sh/setup-uv@v5` emit a non-blocking Node.js 20 deprecation notice on GitHub runners.
+- **Deferred `ARCHITECTURE.md` paths:** `src/fuzzy_journey/data/storage/`, `configs/strategy.yaml`, `docs/BACKTESTING_POLICY.md`, `docs/DECISIONS/`, `tests/regression/`, and `reports/` remain deferred until their authorized phases.
