@@ -27,6 +27,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from collections import Counter
 from collections.abc import Sequence
 from datetime import date
 from pathlib import Path
@@ -121,6 +122,40 @@ def _resolve_env_file(explicit: Path | None) -> Path | None:
     return default_env if default_env.is_file() else None
 
 
+def _is_git_sha(value: str) -> bool:
+    return len(value) == 40 and all(ch in "0123456789abcdef" for ch in value)
+
+
+def _detect_source_commit_sha() -> str | None:
+    git_dir = Path(__file__).resolve().parents[1] / ".git"
+    head_file = git_dir / "HEAD"
+    if not head_file.is_file():
+        return None
+    try:
+        head = head_file.read_text(encoding="utf-8").strip()
+        if not head.startswith("ref: "):
+            return head if _is_git_sha(head) else None
+        ref = head[5:].strip()
+        if ".." in ref or ref.startswith("/"):
+            return None
+        ref_file = git_dir / ref
+        if ref_file.is_file():
+            sha = ref_file.read_text(encoding="utf-8").strip()
+            return sha if _is_git_sha(sha) else None
+        packed_refs = git_dir / "packed-refs"
+        if packed_refs.is_file():
+            for line in packed_refs.read_text(encoding="utf-8").splitlines():
+                if not line or line.startswith(("#", "^")):
+                    continue
+                parts = line.split(" ", 1)
+                if len(parts) == 2 and parts[1].strip() == ref:
+                    sha = parts[0].strip()
+                    return sha if _is_git_sha(sha) else None
+    except OSError:
+        return None
+    return None
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -177,6 +212,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             output_dir = INSTRUMENTS_ONLY_FALLBACK_DIR
             output_dir_source = "fallback_default"
 
+    source_commit_sha = _detect_source_commit_sha()
     try:
         with UpstoxProvider(
             access_token=access_token,
@@ -184,15 +220,27 @@ def main(argv: Sequence[str] | None = None) -> int:
             instruments_url=instruments_url,
         ) as provider:
             if args.instruments_only:
-                ingested = fetch_and_persist_instruments(provider, output_dir=output_dir)
+                ingested = fetch_and_persist_instruments(
+                    provider,
+                    output_dir=output_dir,
+                    source_commit_sha=source_commit_sha,
+                )
                 symbols = load_watchlist(args.watchlist)
                 resolved, unresolved = resolve_watchlist(symbols, ingested.instruments)
+                status_counts = Counter(rec.cas_eligible_status for rec in ingested.instruments)
                 output: dict[str, object] = {
                     "http_status": ingested.http_status,
                     "output_dir": str(output_dir),
                     "output_dir_source": output_dir_source,
+                    "source_commit_sha": source_commit_sha,
                     "total_raw_records": ingested.total_raw_records,
                     "nse_eq_count": len(ingested.instruments),
+                    "cas_eligible_counts": {
+                        "eligible": status_counts.get("eligible", 0),
+                        "not_eligible": status_counts.get("not_eligible", 0),
+                        "missing": status_counts.get("missing", 0),
+                        "malformed": status_counts.get("malformed", 0),
+                    },
                     "watchlist_total": len(symbols),
                     "resolved_count": len(resolved),
                     "unresolved": unresolved,
@@ -203,6 +251,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                             "name": rec.name,
                             "tick_size": rec.tick_size,
                             "lot_size": rec.lot_size,
+                            "cas_eligible": rec.cas_eligible,
+                            "cas_eligible_status": rec.cas_eligible_status,
                         }
                         for sym, rec in resolved.items()
                     },
@@ -242,7 +292,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                 return 2
 
             # Always resolve against the official NSE_EQ/EQ/NSE instrument master.
-            master = fetch_and_persist_instruments(provider, output_dir=output_dir)
+            master = fetch_and_persist_instruments(
+                provider,
+                output_dir=output_dir,
+                source_commit_sha=source_commit_sha,
+            )
             resolved_symbol = args.symbol.strip().upper() if args.symbol else None
             provided_key = args.instrument_key.strip() if args.instrument_key else None
 
@@ -272,27 +326,57 @@ def main(argv: Sequence[str] | None = None) -> int:
                 to_date=args.to_date,
                 output_dir=output_dir,
                 instruments=master.instruments,
+                cas_eligible=record.cas_eligible,
+                cas_eligible_status=record.cas_eligible_status,
+                cas_eligible_as_of_date=date.fromisoformat(record.downloaded_at[:10]),
+                historical_cas_eligibility_confirmed=False,
+                source_commit_sha=source_commit_sha,
             )
+            vr = sample.validation_report
             summary: dict[str, object] = {
                 "http_status": sample.http_status,
                 "output_dir": str(output_dir),
                 "output_dir_source": output_dir_source,
+                "source_commit_sha": sample.manifest.source_commit_sha,
                 "token_source": token_source,
                 "instrument_key": record.instrument_key,
                 "symbol": resolved_symbol,
+                "cas_eligible": record.cas_eligible,
+                "cas_eligible_status": record.cas_eligible_status,
+                "cas_eligible_as_of_date": vr.cas_eligible_as_of_date,
+                "historical_cas_eligibility_status": vr.historical_cas_eligibility_status,
+                "session_classification_version": vr.session_classification_version,
+                "session_schedule_ids": list(vr.session_schedule_ids),
                 "interval": args.interval,
                 "from_date": args.from_date.isoformat(),
                 "to_date": args.to_date.isoformat(),
                 "record_count": sample.manifest.record_count,
-                "accepted_records": sample.validation_report.accepted_records,
-                "rejected_records": sample.validation_report.rejected_records,
-                "received_order": sample.validation_report.received_order,
-                "sorted_for_validation": sample.validation_report.sorted_for_validation,
-                "coverage_status": sample.validation_report.coverage_status,
-                "missing_trading_dates": list(sample.validation_report.missing_trading_dates),
-                "validation_is_valid": sample.validation_report.is_valid,
-                "duplicate_count": len(sample.validation_report.duplicate_timestamps),
-                "missing_interval_count": len(sample.validation_report.expected_missing_intervals),
+                "accepted_records": vr.accepted_records,
+                "rejected_records": vr.rejected_records,
+                "continuous_records": vr.continuous_session.total_records,
+                "continuous_accepted_records": vr.continuous_session.accepted_records,
+                "continuous_rejected_records": vr.continuous_session.rejected_records,
+                "continuous_zero_volume_records": vr.continuous_session.zero_volume_records,
+                "continuous_missing_interval_count": len(
+                    vr.continuous_session.expected_missing_intervals
+                ),
+                "closing_auction_records": vr.closing_auction_session.total_records,
+                "closing_auction_accepted_records": vr.closing_auction_session.accepted_records,
+                "closing_auction_rejected_records": vr.closing_auction_session.rejected_records,
+                "closing_auction_zero_volume_records": (
+                    vr.closing_auction_session.zero_volume_records
+                ),
+                "closing_auction_missing_interval_count": len(
+                    vr.closing_auction_session.expected_missing_intervals
+                ),
+                "unclassified_extended_records": vr.unclassified_extended_session.total_records,
+                "received_order": vr.received_order,
+                "sorted_for_validation": vr.sorted_for_validation,
+                "coverage_status": vr.coverage_status,
+                "missing_trading_dates": list(vr.missing_trading_dates),
+                "validation_is_valid": vr.is_valid,
+                "duplicate_count": len(vr.duplicate_timestamps),
+                "missing_interval_count": len(vr.expected_missing_intervals),
                 "sha256": sample.manifest.sha256,
                 "raw_path": str(sample.raw_path),
                 "manifest_path": str(sample.manifest_path),

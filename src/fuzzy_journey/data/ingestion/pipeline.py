@@ -7,7 +7,7 @@ import json
 import os
 import re
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 from pathlib import Path
 
@@ -69,6 +69,14 @@ def build_manifest(
     from_date: str | None = None,
     to_date: str | None = None,
     schema_version: str = MANIFEST_SCHEMA_VERSION,
+    session_classification_version: str | None = None,
+    session_schedule_ids: Sequence[str] = (),
+    session_schedule_sources: Sequence[str] = (),
+    cas_eligible_at_retrieval: bool | None = None,
+    cas_eligible_status: str | None = None,
+    cas_eligible_as_of_date: str | None = None,
+    historical_cas_eligibility_status: str | None = None,
+    source_commit_sha: str | None = None,
 ) -> ManifestRecord:
     """Construct a reproducible provenance manifest containing zero credentials."""
     return ManifestRecord(
@@ -88,6 +96,14 @@ def build_manifest(
         corporate_action_adjustment_status=metadata.corporate_action_adjustment_status,
         provenance=provenance,
         raw_file_path=raw_file_path,
+        session_classification_version=session_classification_version,
+        session_schedule_ids=tuple(session_schedule_ids),
+        session_schedule_sources=tuple(session_schedule_sources),
+        cas_eligible_at_retrieval=cas_eligible_at_retrieval,
+        cas_eligible_status=cas_eligible_status,
+        cas_eligible_as_of_date=cas_eligible_as_of_date,
+        historical_cas_eligibility_status=historical_cas_eligibility_status,
+        source_commit_sha=source_commit_sha,
     )
 
 
@@ -119,6 +135,7 @@ def fetch_and_persist_instruments(
     provider: MarketDataProvider,
     *,
     output_dir: Path,
+    source_commit_sha: str | None = None,
 ) -> InstrumentIngestionResult:
     """Fetch public BOD instrument master, save raw bytes verbatim, and write manifest."""
     result = provider.get_instruments()
@@ -139,6 +156,7 @@ def fetch_and_persist_instruments(
             f"Official {metadata.provider} BOD NSE instrument JSON "
             f"(filtered NSE_EQ/EQ/NSE from {result.total_raw_records} total records)"
         ),
+        source_commit_sha=source_commit_sha,
     )
     manifest_path = output_dir / "manifests" / f"instruments_{metadata.provider}_{stamp}.json"
     write_json_artifact(manifest_path, manifest.to_dict())
@@ -150,6 +168,15 @@ def fetch_and_persist_instruments(
         manifest_path=manifest_path,
         manifest=manifest,
     )
+
+
+def _parse_optional_iso_date(raw: str | None) -> date | None:
+    if raw is None or len(raw) < 10:
+        return None
+    try:
+        return date.fromisoformat(raw[:10])
+    except ValueError:
+        return None
 
 
 def fetch_and_persist_sample_history(
@@ -164,6 +191,11 @@ def fetch_and_persist_sample_history(
     holidays: frozenset[date] = frozenset(),
     calendar: ExchangeCalendar | None = None,
     instruments: Sequence[InstrumentRecord] | None = None,
+    cas_eligible: bool | None = None,
+    cas_eligible_status: str | None = None,
+    cas_eligible_as_of_date: date | None = None,
+    historical_cas_eligibility_confirmed: bool = False,
+    source_commit_sha: str | None = None,
 ) -> SampleHistoryIngestionResult:
     """Fetch a bounded historical sample, persist raw JSON verbatim, validate, and manifest.
 
@@ -181,6 +213,20 @@ def fetch_and_persist_sample_history(
         to_date=to_date,
         instruments=instruments,
     )
+    eff_cas_eligible = cas_eligible
+    eff_cas_status = cas_eligible_status
+    eff_cas_as_of = cas_eligible_as_of_date
+    if instruments is not None and eff_cas_eligible is None and eff_cas_status is None:
+        matched = next(
+            (rec for rec in instruments if rec.instrument_key.strip() == result.instrument_key),
+            None,
+        )
+        if matched is not None:
+            eff_cas_eligible = matched.cas_eligible
+            eff_cas_status = matched.cas_eligible_status
+            if eff_cas_as_of is None:
+                eff_cas_as_of = _parse_optional_iso_date(matched.downloaded_at)
+
     metadata = provider.get_provider_metadata()
     safe_key = _safe_slug(result.instrument_key)
     filename = f"{safe_key}_{interval}_{from_date.isoformat()}_{to_date.isoformat()}.json"
@@ -196,6 +242,10 @@ def fetch_and_persist_sample_history(
         from_date=from_date,
         to_date=to_date,
         require_chronological=False,
+        cas_eligible=eff_cas_eligible,
+        cas_eligible_status=eff_cas_status,
+        cas_eligible_as_of_date=eff_cas_as_of,
+        historical_cas_eligibility_confirmed=historical_cas_eligibility_confirmed,
     )
     if raw_report.received_order == "descending":
         ordered_candles = sorted(result.candles, key=lambda candle: candle.timestamp)
@@ -208,26 +258,17 @@ def fetch_and_persist_sample_history(
             to_date=to_date,
             require_chronological=True,
             sorted_for_validation=True,
+            cas_eligible=eff_cas_eligible,
+            cas_eligible_status=eff_cas_status,
+            cas_eligible_as_of_date=eff_cas_as_of,
+            historical_cas_eligibility_confirmed=historical_cas_eligibility_confirmed,
         )
         # Preserve observed raw order explicitly alongside post-sort check.
-        validation_report = ValidationReport(
-            is_valid=validation_report.is_valid,
-            total_records=validation_report.total_records,
-            accepted_records=validation_report.accepted_records,
-            rejected_records=validation_report.rejected_records,
+        validation_report = replace(
+            validation_report,
             received_order="descending",
             received_chronological=False,
             sorted_for_validation=True,
-            coverage_status=validation_report.coverage_status,
-            requested_from_date=validation_report.requested_from_date,
-            requested_to_date=validation_report.requested_to_date,
-            observed_trading_dates=validation_report.observed_trading_dates,
-            missing_trading_dates=validation_report.missing_trading_dates,
-            duplicate_timestamps=validation_report.duplicate_timestamps,
-            off_grid_timestamps=validation_report.off_grid_timestamps,
-            outside_session_timestamps=validation_report.outside_session_timestamps,
-            expected_missing_intervals=validation_report.expected_missing_intervals,
-            issues=validation_report.issues,
         )
     else:
         validation_report = validate_candles(
@@ -239,6 +280,10 @@ def fetch_and_persist_sample_history(
             to_date=to_date,
             require_chronological=True,
             sorted_for_validation=False,
+            cas_eligible=eff_cas_eligible,
+            cas_eligible_status=eff_cas_status,
+            cas_eligible_as_of_date=eff_cas_as_of,
+            historical_cas_eligibility_confirmed=historical_cas_eligibility_confirmed,
         )
 
     base_name = (
@@ -264,6 +309,14 @@ def fetch_and_persist_sample_history(
         interval=interval,
         from_date=from_date.isoformat(),
         to_date=to_date.isoformat(),
+        session_classification_version=validation_report.session_classification_version,
+        session_schedule_ids=validation_report.session_schedule_ids,
+        session_schedule_sources=validation_report.session_schedule_sources,
+        cas_eligible_at_retrieval=validation_report.cas_eligible,
+        cas_eligible_status=validation_report.cas_eligible_status,
+        cas_eligible_as_of_date=validation_report.cas_eligible_as_of_date,
+        historical_cas_eligibility_status=validation_report.historical_cas_eligibility_status,
+        source_commit_sha=source_commit_sha,
     )
     write_json_artifact(manifest_path, manifest.to_dict())
     write_json_artifact(validation_path, validation_report.to_dict())
