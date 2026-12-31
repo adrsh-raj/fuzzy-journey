@@ -1,6 +1,11 @@
 """Safe configuration loading, validation, and secret redaction."""
 
 from fuzzy_journey.config.settings import (
+    DEFAULT_UPSTOX_BASE_URL,
+    DEFAULT_UPSTOX_INSTRUMENTS_URL,
+    OFFICIAL_UPSTOX_API_ORIGIN,
+    OFFICIAL_UPSTOX_INSTRUMENTS_URLS,
+    UPSTOX_TOKEN_ENV_VARS,
     AppConfig,
     ConfigurationError,
     Environment,
@@ -10,9 +15,17 @@ from fuzzy_journey.config.settings import (
     load_config,
     load_env_file,
     redact_secrets,
+    resolve_upstox_bearer_token,
+    validate_upstox_base_url,
+    validate_upstox_instruments_url,
 )
 
 __all__ = [
+    "DEFAULT_UPSTOX_BASE_URL",
+    "DEFAULT_UPSTOX_INSTRUMENTS_URL",
+    "OFFICIAL_UPSTOX_API_ORIGIN",
+    "OFFICIAL_UPSTOX_INSTRUMENTS_URLS",
+    "UPSTOX_TOKEN_ENV_VARS",
     "AppConfig",
     "ConfigurationError",
     "Environment",
@@ -22,4 +35,7 @@ __all__ = [
     "load_config",
     "load_env_file",
     "redact_secrets",
+    "resolve_upstox_bearer_token",
+    "validate_upstox_base_url",
+    "validate_upstox_instruments_url",
 ]
