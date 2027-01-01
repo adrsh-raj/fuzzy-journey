@@ -253,7 +253,7 @@ def test_overlapping_refetch_keeps_source_provenance_without_false_conflict(tmp_
 
 
 @pytest.mark.unit
-def test_pre_cas_legacy_cas_and_revised_cas_separation(tmp_path: Path) -> None
+def test_pre_cas_legacy_cas_and_revised_cas_separation(tmp_path: Path) -> None:
     # 1. Pre-CAS (2026-07-31): full 75 continuous bars even with later BOD flag.
     pre_rows = _ist_session_rows(date(2026, 7, 31))
     mp1, _, _ = _write_phase1_fixture(

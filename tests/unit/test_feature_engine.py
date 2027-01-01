@@ -543,7 +543,7 @@ def test_intraday_volatility_regime_ignores_overnight_gap() -> None:
 
 
 @pytest.mark.unit
-def test_burn_in_override_cannot_precede_indicator_warmup_floor() -> None
+def test_burn_in_override_cannot_precede_indicator_warmup_floor() -> None:
     config = FeatureConfig(
         ema_periods=(3, 5, 8),
         ema_alignment_periods=(3, 5, 8),

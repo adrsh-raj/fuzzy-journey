@@ -425,7 +425,11 @@ class UpstoxProvider:
                     status = streamed.status_code
                     response_content = _read_response_body(
                         streamed,
-                        max_bytes=(max_response_bytes if status == 200 else _MAX_ERROR_RESPONSE_BYTES),
+                        max_bytes=(
+                            max_response_bytes
+                            if status == 200
+                            else _MAX_ERROR_RESPONSE_BYTES
+                        ),
                         context=context,
                         truncate=status != 200,
                     )

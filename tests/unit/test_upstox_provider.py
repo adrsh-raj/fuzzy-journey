@@ -229,7 +229,7 @@ def test_response_size_limits_require_positive_integers() -> None:
 
 
 @pytest.mark.unit
-def test_missing_token_stops_before_any_http_call() -> None
+def test_missing_token_stops_before_any_http_call() -> None:
     called = False
 
     def handler(request: httpx.Request) -> httpx.Response:
