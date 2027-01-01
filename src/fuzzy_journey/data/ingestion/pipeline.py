@@ -89,24 +89,38 @@ def save_raw_bytes(output_path: Path, raw_bytes: bytes) -> str:
     return checksum
 
 
-def write_json_artifact(output_path: Path, payload: Mapping[str, object]) -> None:
+def _content_addressed_path(output_path: Path, encoded: bytes) -> Path:
+    """Keep colliding immutable artifacts by assigning a SHA-256-suffixed path."""
+    if not output_path.exists() or output_path.read_bytes() == encoded:
+        return output_path
+    digest = compute_sha256(encoded)
+    candidate = output_path.with_name(f"{output_path.stem}_{digest[:16]}{output_path.suffix}")
+    if candidate.exists() and candidate.read_bytes() != encoded:
+        raise FileExistsError(f"Content-addressed artifact collision at {candidate.name}.")
+    return candidate
+
+
+def write_json_artifact(output_path: Path, payload: Mapping[str, object]) -> Path:
     """Atomically persist deterministic UTF-8 JSON without overwriting existing evidence."""
     encoded = (json.dumps(payload, indent=2, sort_keys=True, allow_nan=False) + "\n").encode("utf-8")
-    _write_once_atomically(output_path, encoded)
+    resolved_path = _content_addressed_path(output_path, encoded)
+    _write_once_atomically(resolved_path, encoded)
+    return resolved_path
 
 
-def write_manifest_artifact(output_path: Path, payload: Mapping[str, object]) -> None:
+def write_manifest_artifact(output_path: Path, payload: Mapping[str, object]) -> Path:
     """Write a manifest plus detached checksum for accidental-tamper detection.
 
     A detached checksum is not a signature: independently pin or back up the sidecar
     to detect an actor who can edit both the manifest and its sidecar.
     """
-    write_json_artifact(output_path, payload)
-    digest = compute_sha256(output_path.read_bytes())
+    manifest_path = write_json_artifact(output_path, payload)
+    digest = compute_sha256(manifest_path.read_bytes())
     _write_once_atomically(
-        output_path.with_suffix(output_path.suffix + ".sha256"),
+        manifest_path.with_suffix(manifest_path.suffix + ".sha256"),
         (digest + "\n").encode("ascii"),
     )
+    return manifest_path
 
 
 def build_manifest(
@@ -197,7 +211,8 @@ def fetch_and_persist_instruments(
     metadata = provider.get_provider_metadata()
     stamp = _exchange_date_from_utc(result.downloaded_at_utc).isoformat()
     raw_rel = Path("raw") / metadata.provider / "instruments" / f"NSE_{stamp}.json.gz"
-    raw_path = output_dir / raw_rel
+    raw_path = _content_addressed_path(output_dir / raw_rel, result.raw_body)
+    raw_rel = raw_path.relative_to(output_dir)
     checksum = save_raw_bytes(raw_path, result.raw_body)
 
     manifest = build_manifest(
@@ -214,7 +229,7 @@ def fetch_and_persist_instruments(
         source_commit_sha=source_commit_sha,
     )
     manifest_path = output_dir / "manifests" / f"instruments_{metadata.provider}_{stamp}.json"
-    write_manifest_artifact(manifest_path, manifest.to_dict())
+    manifest_path = write_manifest_artifact(manifest_path, manifest.to_dict())
     return InstrumentIngestionResult(
         instruments=result.instruments,
         total_raw_records=result.total_raw_records,
@@ -291,7 +306,8 @@ def fetch_and_persist_sample_history(
     safe_key = _safe_slug(result.instrument_key)
     filename = f"{safe_key}_{interval}_{from_date.isoformat()}_{to_date.isoformat()}.json"
     raw_rel = Path("raw") / metadata.provider / "historical" / filename
-    raw_path = output_dir / raw_rel
+    raw_path = _content_addressed_path(output_dir / raw_rel, result.raw_body)
+    raw_rel = raw_path.relative_to(output_dir)
     checksum = save_raw_bytes(raw_path, result.raw_body)
 
     raw_report = validate_candles(
@@ -378,8 +394,8 @@ def fetch_and_persist_sample_history(
         historical_cas_eligibility_status=validation_report.historical_cas_eligibility_status,
         source_commit_sha=source_commit_sha,
     )
-    write_manifest_artifact(manifest_path, manifest.to_dict())
-    write_json_artifact(validation_path, validation_report.to_dict())
+    manifest_path = write_manifest_artifact(manifest_path, manifest.to_dict())
+    validation_path = write_json_artifact(validation_path, validation_report.to_dict())
     return SampleHistoryIngestionResult(
         http_status=result.http_status,
         raw_path=raw_path,
