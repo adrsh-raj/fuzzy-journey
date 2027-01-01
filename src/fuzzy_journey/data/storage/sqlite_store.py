@@ -592,7 +592,12 @@ class SQLiteCanonicalStore:
                 else:
                     changed_fields = _compare_with_existing(existing, candle)
                     if not changed_fields:
-                        canonical_candle_id = int(existing["id"])
+                        existing_id = existing["id"]
+                        if not isinstance(existing_id, int):
+                            raise CanonicalPipelineError(
+                                "Existing canonical candle has a missing or invalid database ID."
+                            )
+                        canonical_candle_id = existing_id
                         dup_unchanged += 1
                     else:
                         conflicts += 1
