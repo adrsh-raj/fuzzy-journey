@@ -74,6 +74,44 @@ UPSTOX_RATE_LIMITS: dict[str, int] = {
 UPSTOX_ADJUSTMENT_STATUS = "unconfirmed"
 
 DEFAULT_TIMEOUT = httpx.Timeout(connect=5.0, read=20.0, write=10.0, pool=5.0)
+DEFAULT_MAX_HISTORICAL_RESPONSE_BYTES = 32 * 1024 * 1024
+DEFAULT_MAX_INSTRUMENT_RESPONSE_BYTES = 128 * 1024 * 1024
+_MAX_ERROR_RESPONSE_BYTES = 64 * 1024
+_RESPONSE_CHUNK_BYTES = 64 * 1024
+
+
+def _read_response_body(
+    response: httpx.Response,
+    *,
+    max_bytes: int,
+    context: str,
+    truncate: bool = False,
+) -> bytes:
+    """Read a streaming response under a hard decoded-byte limit."""
+    content_length = response.headers.get("Content-Length")
+    if content_length is not None:
+        try:
+            declared_length = int(content_length)
+        except ValueError:
+            declared_length = None
+        if declared_length is not None and declared_length < 0:
+            raise ProviderContractError(f"{context} returned a negative Content-Length.")
+        if declared_length is not None and declared_length > max_bytes and not truncate:
+            raise ProviderContractError(
+                f"{context} response exceeds the configured {max_bytes}-byte limit."
+            )
+    body = bytearray()
+    for chunk in response.iter_bytes(chunk_size=_RESPONSE_CHUNK_BYTES):
+        remaining = max_bytes - len(body)
+        if len(chunk) > remaining:
+            if not truncate:
+                raise ProviderContractError(
+                    f"{context} response exceeds the configured {max_bytes}-byte limit."
+                )
+            body.extend(chunk[:remaining])
+            break
+        body.extend(chunk)
+    return bytes(body)
 
 
 def _add_one_calendar_month(value: date) -> date:
@@ -301,11 +339,19 @@ class UpstoxProvider:
         transport: httpx.BaseTransport | None = None,
         sleep_fn: Callable[[float], None] = time.sleep,
         now_fn: Callable[[], datetime] | None = None,
+        max_historical_response_bytes: int = DEFAULT_MAX_HISTORICAL_RESPONSE_BYTES,
+        max_instrument_response_bytes: int = DEFAULT_MAX_INSTRUMENT_RESPONSE_BYTES,
     ) -> None:
         if max_retries < 0:
             raise ProviderContractError("max_retries must be non-negative.")
         if max_retry_after_seconds < 0:
             raise ProviderContractError("max_retry_after_seconds must be non-negative.")
+        for name, value in (
+            ("max_historical_response_bytes", max_historical_response_bytes),
+            ("max_instrument_response_bytes", max_instrument_response_bytes),
+        ):
+            if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+                raise ProviderContractError(f"{name} must be a positive integer.")
         try:
             validated_base = validate_upstox_base_url(base_url)
             validated_instruments = validate_upstox_instruments_url(instruments_url)
@@ -318,6 +364,8 @@ class UpstoxProvider:
         self._max_retries = max_retries
         self._backoff_base = max(0.0, backoff_base_seconds)
         self._max_retry_after = max_retry_after_seconds
+        self._max_historical_response_bytes = max_historical_response_bytes
+        self._max_instrument_response_bytes = max_instrument_response_bytes
         self._sleep = sleep_fn
         self._now = now_fn if now_fn is not None else (lambda: datetime.now(UTC))
         # follow_redirects=False guarantees Authorization headers never follow redirects.
@@ -369,10 +417,24 @@ class UpstoxProvider:
         *,
         headers: Mapping[str, str],
         context: str,
+        max_response_bytes: int,
     ) -> httpx.Response:
         for attempt in range(self._max_retries + 1):
             try:
-                response = self._client.get(url, headers=headers)
+                with self._client.stream("GET", url, headers=headers) as streamed:
+                    status = streamed.status_code
+                    response_content = _read_response_body(
+                        streamed,
+                        max_bytes=(max_response_bytes if status == 200 else _MAX_ERROR_RESPONSE_BYTES),
+                        context=context,
+                        truncate=status != 200,
+                    )
+                    response = httpx.Response(
+                        status_code=status,
+                        headers=streamed.headers,
+                        content=response_content,
+                        request=streamed.request,
+                    )
             except httpx.HTTPError as exc:
                 safe_err = redact_secrets(type(exc).__name__, [self._access_token])
                 if attempt >= self._max_retries:
@@ -431,6 +493,7 @@ class UpstoxProvider:
             self._instruments_url,
             headers={"Accept": "application/gzip, application/json"},
             context="Upstox instrument master fetch",
+            max_response_bytes=self._max_instrument_response_bytes,
         )
         downloaded_at = self._now().astimezone(UTC).isoformat()
         raw_body = response.content
@@ -500,6 +563,7 @@ class UpstoxProvider:
             url,
             headers=headers,
             context="Upstox V3 historical candle fetch",
+            max_response_bytes=self._max_historical_response_bytes,
         )
         retrieved_at = self._now().astimezone(UTC).isoformat()
         raw_body = response.content

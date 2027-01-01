@@ -23,6 +23,17 @@ from fuzzy_journey.data.providers import (
 )
 
 DEMO_TOKEN = SecretValue("demo-bearer-token-never-leak")
+
+
+class _ChunkedBody(httpx.SyncByteStream):
+    """Chunked test body without a Content-Length header."""
+
+    def __iter__(self):
+        yield b"x" * 80
+        yield b"y" * 80
+
+    def close(self) -> None:
+        return None
 RELIANCE = InstrumentRecord(
     trading_symbol="RELIANCE",
     name="RELIANCE INDUSTRIES LTD",
@@ -189,7 +200,36 @@ def test_historical_fetch_url_encodes_key_and_never_exposes_token() -> None:
 
 
 @pytest.mark.unit
-def test_missing_token_stops_before_any_http_call() -> None:
+def test_historical_response_is_bounded_while_streaming_without_content_length() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, stream=_ChunkedBody())
+
+    with (
+        UpstoxProvider(
+            access_token=DEMO_TOKEN,
+            transport=httpx.MockTransport(handler),
+            max_historical_response_bytes=100,
+        ) as provider,
+        pytest.raises(ProviderContractError, match="100-byte limit"),
+    ):
+        provider.get_historical_candles(
+            instrument_key="NSE_EQ|INE002A01018",
+            interval="5m",
+            from_date=date(2026, 12, 1),
+            to_date=date(2026, 12, 2),
+            instruments=[RELIANCE],
+        )
+
+
+@pytest.mark.unit
+def test_response_size_limits_require_positive_integers() -> None:
+    for invalid in (0, -1, True, 1.5):
+        with pytest.raises(ProviderContractError, match="positive integer"):
+            UpstoxProvider(max_historical_response_bytes=invalid)  # type: ignore[arg-type]
+
+
+@pytest.mark.unit
+def test_missing_token_stops_before_any_http_call() -> None
     called = False
 
     def handler(request: httpx.Request) -> httpx.Response:
