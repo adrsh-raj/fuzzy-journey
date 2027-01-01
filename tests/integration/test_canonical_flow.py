@@ -81,6 +81,8 @@ def test_normalize_cli_dry_run_idempotency_manifest_and_no_token_needed(tmp_path
             str(manifest_path),
             "--data-dir",
             str(data_dir),
+            "--calendar-file",
+            str(REPO_ROOT / "configs" / "nse_equity_calendar_2027_partial.json"),
             "--allow-quarantine",
             "--dry-run",
         ],
