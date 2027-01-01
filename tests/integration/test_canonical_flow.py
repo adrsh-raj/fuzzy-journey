@@ -17,6 +17,12 @@ ENDPOINT_TEMPLATE = (
     "/v3/historical-candle/{instrument_key}/minutes/{interval}/{to_date}/{from_date}"
 )
 
+def _write_manifest_sidecar(path: Path) -> None:
+    manifest_bytes = path.read_bytes()
+    path.with_suffix(path.suffix + ".sha256").write_text(
+        hashlib.sha256(manifest_bytes).hexdigest() + "\n", encoding="ascii"
+    )
+
 
 @pytest.mark.integration
 def test_normalize_cli_dry_run_idempotency_manifest_and_no_token_needed(tmp_path: Path) -> None:
@@ -61,6 +67,7 @@ def test_normalize_cli_dry_run_idempotency_manifest_and_no_token_needed(tmp_path
         ),
         encoding="utf-8",
     )
+    _write_manifest_sidecar(manifest_path)
 
     clean_env = {"PATH": "/usr/bin:/bin"}  # Zero Upstox tokens present.
 
@@ -173,6 +180,7 @@ def test_normalize_cli_refuses_corrupt_raw_file_without_creating_db(tmp_path: Pa
         ),
         encoding="utf-8",
     )
+    _write_manifest_sidecar(manifest_path)
 
     res = subprocess.run(
         [
@@ -233,6 +241,7 @@ def test_normalize_cli_rejects_non_ist_manifest_timezone_without_creating_db(
         ),
         encoding="utf-8",
     )
+    _write_manifest_sidecar(manifest_path)
 
     res = subprocess.run(
         [

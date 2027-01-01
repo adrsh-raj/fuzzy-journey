@@ -430,7 +430,7 @@ def test_r12_defensive_runtime_rejection_and_legitimate_custom_special_schedules
     ["false", "true", 1, 0, None, [0], object()],
 )
 def test_r13_calendar_complete_and_hist_confirmed_require_actual_bool(bad_bool: object) -> None:
-    with pytest.raises(TypeError, match="calendar_complete must be a bool"):
+    with pytest.raises(TypeError, match="calendar_complete must be an actual bool"):
         SessionContext(calendar=ExchangeCalendar(calendar_complete=bad_bool))  # type: ignore[arg-type]
     with pytest.raises(TypeError, match="historical_cas_eligibility_confirmed must be a bool"):
         SessionContext(historical_cas_eligibility_confirmed=bad_bool)  # type: ignore[arg-type]

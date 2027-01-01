@@ -23,6 +23,12 @@ ENDPOINT_TEMPLATE = (
     "/v3/historical-candle/{instrument_key}/minutes/{interval}/{to_date}/{from_date}"
 )
 
+def _write_manifest_sidecar(path: Path) -> None:
+    manifest_bytes = path.read_bytes()
+    path.with_suffix(path.suffix + ".sha256").write_text(
+        hashlib.sha256(manifest_bytes).hexdigest() + "\n", encoding="ascii"
+    )
+
 
 @pytest.mark.integration
 def test_feature_engine_consumes_sqlite_continuous_candles_only(tmp_path: Path) -> None:
@@ -71,6 +77,7 @@ def test_feature_engine_consumes_sqlite_continuous_candles_only(tmp_path: Path) 
         ),
         encoding="utf-8",
     )
+    _write_manifest_sidecar(manifest_path)
 
     source_ref = load_phase1_manifest(manifest_path, data_dir=data_dir)
     batch = normalize_raw_artifact(source_ref, raw_bytes)
@@ -155,6 +162,7 @@ def test_feature_engine_consumes_sqlite_continuous_candles_only(tmp_path: Path) 
             ),
             encoding="utf-8",
         )
+        _write_manifest_sidecar(mixed_manifest)
         cas_ref = load_phase1_manifest(mixed_manifest, data_dir=data_dir)
         cas_batch = normalize_raw_artifact(cas_ref, mixed_bytes)
         cas_summary = store.ingest_batch(cas_batch)

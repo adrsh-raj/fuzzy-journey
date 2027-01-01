@@ -198,13 +198,24 @@ def test_manifest_sidecar_rejects_metadata_tampering_and_legacy_opt_in(tmp_path:
 @pytest.mark.unit
 def test_overlapping_refetch_keeps_source_provenance_without_false_conflict(tmp_path: Path) -> None:
     row_a = ["2026-12-07T09:15:00+05:30", 100.0, 101.0, 99.0, 100.5, 500]
-    row_b = [*row_a, {"retrieval_note": "different raw provider payload"}]
     manifest_a, _, raw_a = _write_phase1_fixture(
         tmp_path, [row_a], raw_name="overlap_a.json", manifest_name="overlap_a.json"
     )
-    manifest_b, _, raw_b = _write_phase1_fixture(
-        tmp_path, [row_b], raw_name="overlap_b.json", manifest_name="overlap_b.json"
+    manifest_b, raw_path_b, _ = _write_phase1_fixture(
+        tmp_path, [row_a], raw_name="overlap_b.json", manifest_name="overlap_b.json"
     )
+    # Keep canonical candle columns identical while varying only raw payload metadata.
+    raw_b = json.dumps(
+        {
+            "status": "success",
+            "data": {"candles": [row_a]},
+            "retrieval_note": "different raw provider payload",
+        }
+    ).encode("utf-8")
+    raw_path_b.write_bytes(raw_b)
+    manifest_b_payload = json.loads(manifest_b.read_text(encoding="utf-8"))
+    manifest_b_payload["sha256"] = hashlib.sha256(raw_b).hexdigest()
+    _write_manifest_and_sidecar(manifest_b, manifest_b_payload)
     assert raw_a != raw_b
     source_a = load_phase1_manifest(manifest_a, data_dir=tmp_path)
     source_b = load_phase1_manifest(manifest_b, data_dir=tmp_path)
@@ -350,7 +361,7 @@ def test_invalid_ohlc_malformed_rows_quarantined_with_full_provenance(tmp_path: 
     rows: list[object] = [
         ["2026-12-07T09:15:00+05:30", 100.0, 101.0, 99.0, 100.5, 100],  # valid
         ["2026-12-07T09:20:00+05:30", 100.0, 99.0, 98.0, 99.5, 100],  # high < open
-        ["2026-12-07T09:25:00+05:30", math.nan, 101.0, 99.0, 100.0, 100],  # NaN
+        ["2026-12-07T09:25:00+05:30", None, 101.0, 99.0, 100.0, 100],  # JSON null price
         ["2026-12-07T09:30:00+05:30", 100.0, 101.0, 99.0, 100.0, -5],  # negative vol
         ["2026-12-07T09:35:00", 100.0, 101.0, 99.0, 100.0, 10],  # naive ts
         ["2026-12-07T09:42:00+05:30", 100.0, 101.0, 99.0, 100.0, 10],  # off-grid

@@ -295,7 +295,7 @@ def test_h1_h16_h24_session_context_rejects_bad_special_schedules_and_bounds() -
         SessionContext(special_schedules={sun: blank_id})
 
     # ExchangeCalendar.special_sessions inverted and off-grid.
-    with pytest.raises(ValueError, match="precedes start"):
+    with pytest.raises(ValueError, match="not precede its start"):
         SessionContext(
             calendar=ExchangeCalendar(special_sessions={sun: (time(19, 0), time(18, 0))})
         )
