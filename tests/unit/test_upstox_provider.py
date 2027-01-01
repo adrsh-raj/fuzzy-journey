@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 import json
 from datetime import UTC, date, datetime
 from email.utils import format_datetime
@@ -28,7 +29,7 @@ DEMO_TOKEN = SecretValue("demo-bearer-token-never-leak")
 class _ChunkedBody(httpx.SyncByteStream):
     """Chunked test body without a Content-Length header."""
 
-    def __iter__(self):
+    def __iter__(self) -> Iterator[bytes]:
         yield b"x" * 80
         yield b"y" * 80
 
