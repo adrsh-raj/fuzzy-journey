@@ -5,10 +5,11 @@ AI-assisted NSE cash-equity trading intelligence research platform.
 > **Phase Status:**  
 > - **Phase 0 (Repository Foundation):** Completed and merged into `main` via PR #1 (`ed5d0d8`).  
 > - **Phase 1 (Data-Source and Instrument Foundation):** Completed and merged into `main` via PR #3 (`8fa9ab5fcef06249f7ab8aaec72c9932bc26b34a`).  
-> - **Phase 2 (Canonical Data Pipeline):** Authorized `2027-01-01`; in progress on `feat/phase-2-canonical-data-pipeline` (Draft PR).  
-> - **Phases 3–8:** Not started (require separate owner authorization).  
+> - **Phase 2 (Canonical Data Pipeline):** Completed and merged into `main` (`8737a5219521bb009772d85a7bc4a46d78295460`, PR #4).  
+> - **Phase 3 (Technical Feature Engine):** Authorized `2027-01-01`; in progress on `feat/phase-3-technical-feature-engine` (Draft PR).  
+> - **Phases 4–8:** Not started (require separate owner authorization).  
 >
-> Research only. **No live order execution, feature engine, trading signals, ML models, or PostgreSQL server exist in this repository.** [`ARCHITECTURE.md`](ARCHITECTURE.md) is the architecture authority.
+> Research only. **No live order execution, trading signals, backtesting, ML models, or PostgreSQL server exist in this repository.** [`ARCHITECTURE.md`](ARCHITECTURE.md) is the architecture authority.
 
 ## Technology Stack (Phase 1)
 
@@ -59,8 +60,9 @@ See:
 - [docs/UPSTOX_INTEGRATION.md](docs/UPSTOX_INTEGRATION.md) — pinned Upstox V3 contract, Analytics Token, `Retry-After` policy
 - [docs/DATA_DICTIONARY.md](docs/DATA_DICTIONARY.md) — Phase 1 raw & Phase 2 canonical/quarantine/manifest schemas
 - [docs/DECISIONS/0001-phase-2-canonical-storage-sqlite.md](docs/DECISIONS/0001-phase-2-canonical-storage-sqlite.md) — SQLite storage ADR
+- [docs/FEATURE_ENGINE.md](docs/FEATURE_ENGINE.md) — Phase 3 pure-Python causal feature formulas, warm-up, VWAP proxy limit, and no-lookahead guarantees
 - [docs/DATA_LICENSE_AND_PROVENANCE.md](docs/DATA_LICENSE_AND_PROVENANCE.md) — Upstox private-use-only constraint and redistribution ban
-- [docs/LIMITATIONS.md](docs/LIMITATIONS.md) — current boundaries and deferred Phase 3–8 scope
+- [docs/LIMITATIONS.md](docs/LIMITATIONS.md) — current boundaries and deferred Phase 4–8 scope
 
 ## Security & Data Policy
 

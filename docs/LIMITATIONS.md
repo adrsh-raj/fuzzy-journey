@@ -1,11 +1,12 @@
-# Phase 2 Limitations and Scope Mapping
+# Phase 3 Limitations and Scope Mapping
 
 ## Current Phase Status
 
 - **Phase 0 (Repository Foundation):** Completed and merged into `main` via PR #1 (`ed5d0d8`).
 - **Phase 1 (Data-Source and Instrument Foundation):** Completed and merged into `main` via PR #3 (`8fa9ab5fcef06249f7ab8aaec72c9932bc26b34a`).
-- **Phase 2 (Canonical Data Pipeline):** Authorized `2027-01-01`; implementation in progress on `feat/phase-2-canonical-data-pipeline` (Draft PR).
-- **Phases 3–8:** Not started; require separate owner authorization.
+- **Phase 2 (Canonical Data Pipeline):** Completed and merged into `main` via PR #4 (`8737a5219521bb009772d85a7bc4a46d78295460`).
+- **Phase 3 (Technical Feature Engine):** Authorized `2027-01-01`; implementation in progress on `feat/phase-3-technical-feature-engine` (Draft PR).
+- **Phases 4–8:** Not started; require separate owner authorization.
 
 ## Implemented in Phase 1
 
@@ -33,17 +34,26 @@
 - Added `scripts/normalize_canonical.py` (offline CLI consuming Phase 1 manifests with zero Upstox token requirement, writing relative-path canonical manifests under `<data_dir>/manifests/`).
 - Updated `ARCHITECTURE.md` status/Phase 2 section and `docs/DATA_DICTIONARY.md`.
 
-## Explicitly Not Implemented (Prohibited in Phase 2)
+## Implemented in Phase 3
 
-- No feature engine (RSI, EMA, MACD, ATR, VWAP).
+- Added pure-Python, strictly causal feature engine under `src/fuzzy_journey/features/` (zero new runtime dependencies, zero SQLite coupling) and [docs/FEATURE_ENGINE.md](FEATURE_ENGINE.md):
+  - `config.py` (`FeatureConfig`, schema/engine version `1.0`).
+  - `models.py` (immutable `FeatureRecord`, `IntradayGap`, `FeatureBatchSummary`, `FeatureBatchResult`, `FeatureInputError`, frozen `MappingProxyType` mappings).
+  - `indicators/` (`EMAIndicator`, `WilderRSIIndicator`, `WilderATRIndicator`, `SessionVWAPProxyIndicator`, `RollingVolumeIndicator`, `ReturnsIndicator`, `RealizedVolatilityIndicator`, `VolatilityRegimeIndicator`, `nearest_rank_percentile`).
+  - `engine.py` (`FeatureEngine`, `compute_feature_batch`, `compute_features`).
+- Enforces single `NSE`/`NSE_EQ`/`5m` instrument, strictly chronological unique non-overlapping bars, `continuous` session only, `available_at_utc == bar_end_utc`, gap flagging without fabrication, quality-flag propagation, and `CORPORATE_ACTION_ADJUSTMENT_UNCONFIRMED` warnings.
+
+## Explicitly Not Implemented (Prohibited in Phase 3)
+
 - No signal engine or BUY/SELL recommendations.
-- No ML/deep-learning/RL models or strategy optimization.
-- No backtesting engine or human-review interface.
+- No ML/deep-learning/RL models, prediction, probability estimation, or strategy optimization.
+- No backtesting engine, paper trading, or human-review interface.
 - No PostgreSQL / TimescaleDB deployment, Kafka, Redis, or cloud infrastructure.
 - No WebSocket live streaming, historical order-book reconstruction, or OAuth login/token refresh.
 - No live order placement, automated trading, F&O, or commodities.
+- No multi-user market-data viewer or public data redistribution service.
 
-Packages `features`, `signals`, `backtest`, `evaluation`, `human_review`, and `reporting` remain **docstring-only placeholders**.
+Packages `signals`, `backtest`, `evaluation`, `human_review`, and `reporting` remain **docstring-only placeholders**.
 
 ## Known Limitations & Unverified Items
 
@@ -62,4 +72,5 @@ Packages `features`, `signals`, `backtest`, `evaluation`, `human_review`, and `r
 - **Python 3.12:** NOT VERIFIED (only Python `3.11` is pinned and tested).
 - **Minimal container timezone data:** `ZoneInfo("Asia/Kolkata")` depends on OS `tzdata`.
 - **GitHub Actions Node.js 20 annotation:** `actions/checkout@v4`, `actions/setup-python@v5`, and `astral-sh/setup-uv@v5` emit a non-blocking Node.js 20 deprecation notice on GitHub runners.
-- **Deferred `ARCHITECTURE.md` paths:** `src/fuzzy_journey/data/storage/`, `configs/strategy.yaml`, `docs/BACKTESTING_POLICY.md`, `docs/DECISIONS/`, `tests/regression/`, and `reports/` remain deferred until their authorized phases.
+- **OHLCV-derived `session_vwap_proxy`:** Phase 3 computes `session_vwap_proxy` from bar typical price `(high + low + close) / 3` and volume, resetting per `exchange_local_date`. It is **not** exact transaction-level VWAP (which requires tick/trade data).
+- **Deferred `ARCHITECTURE.md` paths:** `configs/strategy.yaml`, `docs/BACKTESTING_POLICY.md`, `tests/regression/`, and `reports/` remain deferred until their authorized phases.

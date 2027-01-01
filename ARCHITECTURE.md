@@ -1,6 +1,6 @@
 # Fuzzy Journey — AI-Assisted Equity Trading Intelligence
 
-**Status:** Phase 0 completed (PR #1 merged on 2026-12-31) / Phase 1 completed (PR #3 merged at `8fa9ab5fcef06249f7ab8aaec72c9932bc26b34a`) / Phase 2 authorized by owner on 2027-01-01 — implementation in progress  
+**Status:** Phase 0 completed (PR #1 merged on 2026-12-31) / Phase 1 completed (PR #3 merged at `8fa9ab5fcef06249f7ab8aaec72c9932bc26b34a`) / Phase 2 completed (PR #4 merged at `8737a5219521bb009772d85a7bc4a46d78295460`) / Phase 3 authorized by owner on 2027-01-01 — implementation in progress  
 **Market:** Indian NSE cash equities  
 **Primary timeframe:** 5-minute bars  
 **Initial mode:** Research, backtesting, and paper trading only  
@@ -141,7 +141,7 @@ Adapt to the actual implementation only after documenting the chosen stack.
 
 ### Phase 2 — Canonical data pipeline
 
-**Status:** Authorized by owner on 2027-01-01; implementation in progress on `feat/phase-2-canonical-data-pipeline` (Draft PR pending independent review).
+**Status:** Completed and merged into `main` through PR #4 (`8737a5219521bb009772d85a7bc4a46d78295460`).
 - Normalize provider timestamps using their actual timezone offset to canonical UTC (`bar_start_utc`, exclusive `bar_end_utc = bar_start_utc + 5m`) while preserving `exchange_local_date`/`exchange_local_time` in `Asia/Kolkata` and `original_source_timestamp`.
 - Define versioned canonical 5-minute OHLCV schema (`CANONICAL_SCHEMA_VERSION = "1.0"`) keyed by `instrument_key` (not trading symbol alone), recording session class (`continuous` / `closing_auction` / `unclassified_extended`), CAS v2.0 schedule ID/version, historical CAS assessment, source raw SHA256, source record index, ingestion timestamp, `corporate_action_adjustment_status="unconfirmed"`, and `normalization_version`.
 - Storage decision (`docs/DECISIONS/0001-phase-2-canonical-storage-sqlite.md`): local standard-library SQLite (`WAL`, `synchronous=FULL`, strict `UNIQUE`/`CHECK` constraints, explicit transactions) behind the modular `CanonicalStore` protocol so PostgreSQL can replace it later when measured concurrency/throughput justifies it.
@@ -151,12 +151,15 @@ Adapt to the actual implementation only after documenting the chosen stack.
 **Gate:** deterministic ingestion is idempotent; raw SHA256 mismatches are refused; bad/ambiguous/conflicting records are quarantined and reported rather than silently repaired; transaction rollback and dry-run leave zero unintended mutations; all mocked tests, lint/type/build checks, and CI pass.
 
 ### Phase 3 — Technical feature engine
-- Implement EMA, RSI, ATR, session VWAP, rolling volume, returns, volatility, and trend/regime descriptors.
-- Define warm-up behavior, null handling, session reset rules, and exact formulas.
-- Features must use only data available at the decision timestamp.
-- Unit-test against hand-calculated fixtures and an independent reference.
 
-**Gate:** feature values reproduce exactly on fixed fixtures; no future data access.
+**Status:** Authorized by owner on 2027-01-01; implementation in progress on `feat/phase-3-technical-feature-engine` (Draft PR pending independent review).
+- Implement EMA, RSI, ATR, session VWAP proxy (`session_vwap_proxy`, OHLCV-derived), rolling volume, returns, realized volatility, and descriptive trend/regime descriptors in pure Python under `src/fuzzy_journey/features/` (no Pandas/NumPy/TA-Lib, no SQLite coupling).
+- Define warm-up behavior, null handling, session reset rules (`exchange_local_date` for `session_vwap_proxy` only; cross-session continuity for all other indicators), and exact formulas in `docs/FEATURE_ENGINE.md`.
+- Accept continuous-session `CanonicalCandle` records only; propagate quality flags and `corporate_action_adjustment_status="unconfirmed"` warnings; enforce `available_at_utc == bar_end_utc`.
+- Features must use only data available at or before the completed bar (`bar_end_utc`).
+- Unit-test against independent hand-calculated fixtures and automated future-mutation/append no-lookahead tests, plus SQLite integration tests.
+
+**Gate:** feature values reproduce exactly on fixed fixtures; no future data access; lint, strict typing, full test suite, wheel build, and CI pass.
 
 ### Phase 4 — Signal engine and explanations
 - Begin with transparent, configurable rules; no ML initially.
@@ -237,4 +240,4 @@ If a check cannot be run, report it as NOT RUN; never claim it passed. Do not st
 
 ## 9. Immediate next action
 
-**Phase 0 is completed** (PR #1 merged) and **Phase 1 is completed** (PR #3 merged at `8fa9ab5fcef06249f7ab8aaec72c9932bc26b34a`). **Phase 2 is authorized** by the owner on 2027-01-01; implementation is in progress on `feat/phase-2-canonical-data-pipeline`. Implement only the Phase 2 canonical data pipeline (canonical schema, local SQLite store behind a modular protocol, row-level validation/quarantine, idempotent ingestion, manifests, CLI, ADR, and tests). Do **not** begin Phase 3 (feature engine), signal generation, backtesting, ML training, PostgreSQL server deployment, or live order execution without separate explicit authorization.
+**Phase 0 is completed** (PR #1 merged), **Phase 1 is completed** (PR #3 merged at `8fa9ab5fcef06249f7ab8aaec72c9932bc26b34a`), and **Phase 2 is completed** (PR #4 merged at `8737a5219521bb009772d85a7bc4a46d78295460`). **Phase 3 is authorized** by the owner on 2027-01-01; implementation is in progress on `feat/phase-3-technical-feature-engine`. Implement only the Phase 3 pure-Python, strictly causal technical feature engine, documentation (`docs/FEATURE_ENGINE.md`), and tests. Do **not** begin Phase 4 (signal generation), backtesting, ML training, paper trading, human-review workflows, PostgreSQL server deployment, or live order execution without separate explicit authorization.
