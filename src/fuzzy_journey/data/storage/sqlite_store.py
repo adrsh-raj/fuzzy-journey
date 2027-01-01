@@ -585,7 +585,12 @@ class SQLiteCanonicalStore:
                             json.dumps(list(candle.quality_flags)),
                         ),
                     )
-                    canonical_candle_id = int(insert_cursor.lastrowid)
+                    inserted_id = insert_cursor.lastrowid
+                    if inserted_id is None:
+                        raise CanonicalPipelineError(
+                            "SQLite insert did not return a canonical candle ID."
+                        )
+                    canonical_candle_id = inserted_id
                     accepted_inserted += 1
                     if after_insert_hook is not None:
                         after_insert_hook(offset + 1)
