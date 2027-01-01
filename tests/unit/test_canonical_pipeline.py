@@ -194,7 +194,6 @@ def test_manifest_sidecar_rejects_metadata_tampering_and_legacy_opt_in(tmp_path:
     legacy_source = load_phase1_manifest(legacy, data_dir=tmp_path, allow_unsigned_manifest=True)
     assert legacy_source.instrument_key == KEY
 
-
 @pytest.mark.unit
 def test_overlapping_refetch_keeps_source_provenance_without_false_conflict(tmp_path: Path) -> None:
     row_a = ["2026-12-07T09:15:00+05:30", 100.0, 101.0, 99.0, 100.5, 500]
