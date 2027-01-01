@@ -274,6 +274,13 @@ class FeatureRecord:
     ema_alignment: EmaAlignment | None
     atr_normalized_ema_spread: float | None
     volatility_regime: VolatilityRegime | None
+    # Separately versioned total-vs-intraday risk and same-slot volume outputs (F8/F9).
+    overnight_gap_return: float | None
+    intraday_bar_log_return: float | None
+    atr_intraday: float | None
+    realized_volatility_intraday: float | None
+    volume_same_slot_median_20d: float | None
+    rvol_same_slot_median_20d: float | None
 
     # Gap & data-quality propagation
     preceding_intraday_gap: bool = False
@@ -294,6 +301,12 @@ class FeatureRecord:
             "relative_volume",
             "realized_volatility",
             "atr_normalized_ema_spread",
+            "overnight_gap_return",
+            "intraday_bar_log_return",
+            "atr_intraday",
+            "realized_volatility_intraday",
+            "volume_same_slot_median_20d",
+            "rvol_same_slot_median_20d",
         ):
             value = getattr(self, field_name)
             if value is not None and (
@@ -442,6 +455,12 @@ class FeatureRecord:
             "ema_alignment": self.ema_alignment,
             "atr_normalized_ema_spread": self.atr_normalized_ema_spread,
             "volatility_regime": self.volatility_regime,
+            "overnight_gap_return": self.overnight_gap_return,
+            "intraday_bar_log_return": self.intraday_bar_log_return,
+            "atr_intraday": self.atr_intraday,
+            "realized_volatility_intraday": self.realized_volatility_intraday,
+            "volume_same_slot_median_20d": self.volume_same_slot_median_20d,
+            "rvol_same_slot_median_20d": self.rvol_same_slot_median_20d,
             "preceding_intraday_gap": self.preceding_intraday_gap,
             "input_quality_flags": list(self.input_quality_flags),
             "warnings": list(self.warnings),

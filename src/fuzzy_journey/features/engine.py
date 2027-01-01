@@ -29,15 +29,22 @@ from fuzzy_journey.features.config import (
     SERIES_DIGEST_VERSION,
     FeatureConfig,
 )
-from fuzzy_journey.features.indicators.atr import WilderATRIndicator
+from fuzzy_journey.features.indicators.atr import (
+    IntradayWilderATRIndicator,
+    WilderATRIndicator,
+)
 from fuzzy_journey.features.indicators.ema import EMAIndicator
 from fuzzy_journey.features.indicators.returns import ReturnsIndicator
 from fuzzy_journey.features.indicators.rsi import WilderRSIIndicator
 from fuzzy_journey.features.indicators.volatility import (
+    IntradayRealizedVolatilityIndicator,
     RealizedVolatilityIndicator,
     VolatilityRegimeIndicator,
 )
-from fuzzy_journey.features.indicators.volume import RollingVolumeIndicator
+from fuzzy_journey.features.indicators.volume import (
+    RollingVolumeIndicator,
+    SameSlotRelativeVolumeIndicator,
+)
 from fuzzy_journey.features.indicators.vwap import SessionVWAPProxyIndicator
 from fuzzy_journey.features.models import (
     CALENDAR_NOT_ASSESSED_WARNING,
@@ -321,13 +328,21 @@ class FeatureEngine:
         self._emas = {p: EMAIndicator(p) for p in self._config.ema_periods}
         self._rsi = WilderRSIIndicator(self._config.rsi_period)
         self._atr = WilderATRIndicator(self._config.atr_period)
+        self._atr_intraday = IntradayWilderATRIndicator(self._config.atr_period)
         self._vwap = SessionVWAPProxyIndicator()
         self._volume = RollingVolumeIndicator(
             sma_period=self._config.volume_sma_period,
             relative_period=self._config.relative_volume_period,
         )
+        self._same_slot_volume = SameSlotRelativeVolumeIndicator(
+            lookback_sessions=self._config.same_slot_volume_lookback,
+            min_sessions=self._config.same_slot_volume_min_sessions,
+        )
         self._returns = ReturnsIndicator(self._config.return_horizons)
         self._realized_vol = RealizedVolatilityIndicator(self._config.realized_volatility_window)
+        self._realized_vol_intraday = IntradayRealizedVolatilityIndicator(
+            self._config.realized_volatility_window
+        )
         self._vol_regime = VolatilityRegimeIndicator(
             lookback=self._config.volatility_regime_lookback,
             low_percentile=self._config.volatility_regime_low_percentile,
@@ -348,6 +363,7 @@ class FeatureEngine:
         self._prev_bar_end: datetime | None = None
         self._prev_bar_end_str: str | None = None
         self._prev_local_date: str | None = None
+        self._last_close: float | None = None
         self._intraday_gaps: tuple[IntradayGap, ...] = ()
         self._observed_by_date: dict[date, frozenset[datetime]] = {}
         self._schedules_by_date: dict[date, SessionSchedule] = {}
@@ -451,10 +467,13 @@ class FeatureEngine:
         work_emas = {p: ind.clone() for p, ind in self._emas.items()}
         work_rsi = self._rsi.clone()
         work_atr = self._atr.clone()
+        work_atr_intraday = self._atr_intraday.clone()
         work_vwap = self._vwap.clone()
         work_volume = self._volume.clone()
+        work_same_slot_volume = self._same_slot_volume.clone()
         work_returns = self._returns.clone()
         work_realized_vol = self._realized_vol.clone()
+        work_realized_vol_intraday = self._realized_vol_intraday.clone()
         work_vol_regime = self._vol_regime.clone()
         work_hasher = self._hasher.copy()
 
@@ -506,9 +525,35 @@ class FeatureEngine:
             validated.volume,
         )
         volume_sma, relative_volume = work_volume.update(validated.volume)
+        volume_same_slot_median_20d, rvol_same_slot_median_20d = (
+            work_same_slot_volume.update(
+                validated.exchange_local_date,
+                validated.exchange_local_time,
+                validated.volume,
+            )
+        )
         pct_returns, log_returns = work_returns.update(validated.close)
         realized_volatility = work_realized_vol.update(validated.close)
         volatility_regime = work_vol_regime.update(realized_volatility)
+        intraday_bar_log_return, realized_volatility_intraday = (
+            work_realized_vol_intraday.update(
+                validated.exchange_local_date, validated.close
+            )
+        )
+        atr_intraday = work_atr_intraday.update(
+            validated.exchange_local_date,
+            validated.high,
+            validated.low,
+            validated.close,
+        )
+        overnight_gap_return: float | None = None
+        if self._prev_local_date is not None and (
+            self._prev_local_date != validated.exchange_local_date
+        ) and self._last_close is not None:
+            overnight_gap_return = validated.open / self._last_close - 1.0
+            if not math.isfinite(overnight_gap_return):
+                raise OverflowError("overnight_gap_return overflowed to non-finite.")
+        next_last_close = validated.close
         ema_alignment = _compute_ema_alignment(ema_by_period, self._config.ema_alignment_periods)
         atr_normalized_ema_spread = _compute_atr_normalized_spread(
             ema_by_period,
@@ -589,6 +634,12 @@ class FeatureEngine:
             ema_alignment=ema_alignment,
             atr_normalized_ema_spread=atr_normalized_ema_spread,
             volatility_regime=volatility_regime,
+            overnight_gap_return=overnight_gap_return,
+            intraday_bar_log_return=intraday_bar_log_return,
+            atr_intraday=atr_intraday,
+            realized_volatility_intraday=realized_volatility_intraday,
+            volume_same_slot_median_20d=volume_same_slot_median_20d,
+            rvol_same_slot_median_20d=rvol_same_slot_median_20d,
             preceding_intraday_gap=preceding_intraday_gap,
             input_quality_flags=tuple(sorted(set(validated.quality_flags))),
             warnings=tuple(record_warnings),
@@ -612,10 +663,13 @@ class FeatureEngine:
         self._emas = work_emas
         self._rsi = work_rsi
         self._atr = work_atr
+        self._atr_intraday = work_atr_intraday
         self._vwap = work_vwap
         self._volume = work_volume
+        self._same_slot_volume = work_same_slot_volume
         self._returns = work_returns
         self._realized_vol = work_realized_vol
+        self._realized_vol_intraday = work_realized_vol_intraday
         self._vol_regime = work_vol_regime
         self._hasher = work_hasher
         self._instrument_key = next_instrument_key
@@ -630,6 +684,7 @@ class FeatureEngine:
         self._prev_bar_end = bar_end
         self._prev_bar_end_str = validated.bar_end_utc
         self._prev_local_date = validated.exchange_local_date
+        self._last_close = next_last_close
         self._count = next_count
         self._intraday_gaps = next_intraday_gaps
         self._observed_by_date = next_observed_by_date
