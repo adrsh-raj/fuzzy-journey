@@ -531,7 +531,7 @@ class FeatureEngine:
             validated.volume,
         )
         volume_sma, relative_volume = work_volume.update(validated.volume)
-        volume_same_slot_median_20d, rvol_same_slot_median_20d = work_same_slot_volume.update(
+        volume_same_slot_median, relative_volume_same_slot = work_same_slot_volume.update(
             validated.exchange_local_date,
             validated.exchange_local_time,
             validated.volume,
@@ -642,8 +642,8 @@ class FeatureEngine:
             intraday_bar_log_return=intraday_bar_log_return,
             atr_intraday=atr_intraday,
             realized_volatility_intraday=realized_volatility_intraday,
-            volume_same_slot_median_20d=volume_same_slot_median_20d,
-            rvol_same_slot_median_20d=rvol_same_slot_median_20d,
+            volume_same_slot_median=volume_same_slot_median,
+            relative_volume_same_slot=relative_volume_same_slot,
             preceding_intraday_gap=preceding_intraday_gap,
             input_quality_flags=tuple(sorted(set(validated.quality_flags))),
             warnings=tuple(record_warnings),

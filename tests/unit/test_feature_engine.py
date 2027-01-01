@@ -485,7 +485,7 @@ def test_engine_exposes_overnight_intraday_and_same_slot_features_without_leakag
     assert records[3].realized_volatility_intraday is None or (
         records[3].realized_volatility_intraday is not None
     )
-    assert records[3].to_dict()["rvol_same_slot_median_20d"] is None
+    assert records[3].to_dict()["relative_volume_same_slot"] is None
 
 
 @pytest.mark.unit

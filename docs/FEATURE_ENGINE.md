@@ -134,8 +134,8 @@ $$\alpha = \frac{2}{\text{period} + 1}$$
 ### E. Rolling Volume (`RollingVolumeIndicator`)
 - `volume_sma` (default `20`): mean of current candle plus previous `19` observed candles (first valid at bar 20).
 - `relative_volume` (default `20`): $V_t / \text{mean}(V_{t-20}, \dots, V_{t-1})$ (baseline **excludes** current candle; first valid at bar 21; `None` when baseline mean is `0`).
-- `volume_same_slot_median_20d`: median of observed volumes for the exact same IST `HH:MM` slot from up to the preceding 20 sessions; default minimum is 10 previous-session observations. Missing slots are skipped, not imputed.
-- `rvol_same_slot_median_20d`: current slot volume divided by that prior-session median; both outputs are `None` until the minimum history exists or when the median is zero. The current session's observation is evaluated before it is added to history, so it cannot influence its own baseline.
+- `volume_same_slot_median`: median of observed volumes for the exact same IST `HH:MM` slot from up to `same_slot_volume_lookback` preceding sessions (default 20); default minimum is `same_slot_volume_min_sessions` (10) previous-session observations. Missing slots are skipped, not imputed.
+- `relative_volume_same_slot`: current slot volume divided by `volume_same_slot_median`; both outputs are `None` until the minimum history exists or when the median is zero. The current session's observation is evaluated before it is added to history, so it cannot influence its own baseline.
 
 ### F. Percentage & Logarithmic Returns (`ReturnsIndicator`)
 For $h \in \{1, 3, 6\}$: `pct = close(t)/close(t-h) - 1`, `log = ln(close(t)/close(t-h))`.

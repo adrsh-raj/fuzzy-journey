@@ -279,8 +279,8 @@ class FeatureRecord:
     intraday_bar_log_return: float | None
     atr_intraday: float | None
     realized_volatility_intraday: float | None
-    volume_same_slot_median_20d: float | None
-    rvol_same_slot_median_20d: float | None
+    volume_same_slot_median: float | None
+    relative_volume_same_slot: float | None
 
     # Gap & data-quality propagation
     preceding_intraday_gap: bool = False
@@ -305,8 +305,8 @@ class FeatureRecord:
             "intraday_bar_log_return",
             "atr_intraday",
             "realized_volatility_intraday",
-            "volume_same_slot_median_20d",
-            "rvol_same_slot_median_20d",
+            "volume_same_slot_median",
+            "relative_volume_same_slot",
         ):
             value = getattr(self, field_name)
             if value is not None and (
@@ -470,8 +470,8 @@ class FeatureRecord:
             "intraday_bar_log_return": self.intraday_bar_log_return,
             "atr_intraday": self.atr_intraday,
             "realized_volatility_intraday": self.realized_volatility_intraday,
-            "volume_same_slot_median_20d": self.volume_same_slot_median_20d,
-            "rvol_same_slot_median_20d": self.rvol_same_slot_median_20d,
+            "volume_same_slot_median": self.volume_same_slot_median,
+            "relative_volume_same_slot": self.relative_volume_same_slot,
             "preceding_intraday_gap": self.preceding_intraday_gap,
             "input_quality_flags": list(self.input_quality_flags),
             "warnings": list(self.warnings),
