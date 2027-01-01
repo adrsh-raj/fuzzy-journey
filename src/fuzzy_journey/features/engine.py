@@ -103,12 +103,18 @@ def _canonical_float_token(value: float) -> str:
     return format(normalized, ".17g")
 
 
-def _canonical_observation_bytes(candle: CanonicalCandle) -> bytes:
+def _canonical_observation_bytes(
+    candle: CanonicalCandle,
+    bar_start: datetime,
+    bar_end: datetime,
+) -> bytes:
     """Serialize canonical feature-computation inputs deterministically.
 
-    Contract (R7): ``series_input_digest`` fingerprints **canonical feature-computation
-    inputs only** — timestamps, instrument/interval identity, session classification,
-    schedule ID/version, corporate-action status, OHLCV, and ``open_interest``.
+    Contract (R7, H11): ``series_input_digest`` fingerprints **canonical feature-computation
+    inputs only** — normalized UTC instants (``bar_start.isoformat()`` /
+    ``bar_end.isoformat()`` so ``Z`` and ``+00:00`` produce identical digests),
+    instrument/interval identity, session classification, schedule ID/version,
+    corporate-action status, OHLCV, and ``open_interest``.
 
     Intentionally excluded:
     - Raw-file/delivery provenance (``source_raw_sha256``, ``source_record_index``,
@@ -119,8 +125,8 @@ def _canonical_observation_bytes(candle: CanonicalCandle) -> bytes:
       ``FeatureRecord`` rather than altering the numeric input-series digest.
     """
     payload = {
-        "bar_end_utc": candle.bar_end_utc,
-        "bar_start_utc": candle.bar_start_utc,
+        "bar_end_utc": bar_end.isoformat(),
+        "bar_start_utc": bar_start.isoformat(),
         "close": _canonical_float_token(candle.close),
         "corporate_action_adjustment_status": candle.corporate_action_adjustment_status,
         "exchange": candle.exchange,
@@ -187,6 +193,17 @@ def _validate_candle(
         raise FeatureInputError(
             f"Record {index}: 5m bar duration must equal 5 minutes "
             f"(got {bar_end - bar_start} for {candle.bar_start_utc}..{candle.bar_end_utc})."
+        )
+    # R8: Observed candles must never exceed an explicit AS-OF completion boundary.
+    if (
+        session_context is not None
+        and session_context.session_complete_as_of_utc is not None
+        and bar_end > session_context.session_complete_as_of_utc
+    ):
+        raise FeatureInputError(
+            f"Record {index}: bar_end_utc ({bar_end.isoformat()}) exceeds "
+            f"session_complete_as_of_utc ({session_context.session_complete_as_of_utc.isoformat()})"
+            ". Future or incomplete bars cannot be processed as completed observations."
         )
 
     ist_start = bar_start.astimezone(_EXCHANGE_TZ)
@@ -488,7 +505,7 @@ class FeatureEngine:
             atr,
         )
 
-        work_hasher.update(_canonical_observation_bytes(validated))
+        work_hasher.update(_canonical_observation_bytes(validated, bar_start, bar_end))
         series_input_digest = work_hasher.hexdigest()
         next_count = self._count + 1
         burn_in_min = self._config.effective_min_burn_in_bars

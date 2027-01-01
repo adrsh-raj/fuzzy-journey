@@ -47,6 +47,18 @@ def _require_sha256_hex(value: object, name: str) -> str:
     return value
 
 
+def _require_non_negative_int(value: object, name: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError(f"{name} must be a non-negative integer (got {value!r}).")
+    return value
+
+
+def _require_positive_int(value: object, name: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise ValueError(f"{name} must be a positive integer (got {value!r}).")
+    return value
+
+
 class FeatureInputError(ValueError):
     """Raised when input candles or ordering violate Phase 3 feature-engine contracts."""
 
@@ -261,6 +273,31 @@ class FeatureRecord:
         _require_sha256_hex(self.config_hash, "config_hash")
         _require_sha256_hex(self.series_input_digest, "series_input_digest")
         _require_sha256_hex(self.source_raw_sha256, "source_raw_sha256")
+        _require_positive_int(self.series_bar_count, "series_bar_count")
+        _require_positive_int(self.vwap_session_bar_count, "vwap_session_bar_count")
+        if self.vwap_session_bar_count > self.series_bar_count:
+            raise ValueError(
+                f"vwap_session_bar_count ({self.vwap_session_bar_count}) cannot exceed "
+                f"series_bar_count ({self.series_bar_count})."
+            )
+        _require_positive_int(self.burn_in_min_bars, "burn_in_min_bars")
+        if not isinstance(self.burn_in_ready, bool):
+            raise TypeError("burn_in_ready must be a bool.")
+        expected_ready = self.series_bar_count >= self.burn_in_min_bars
+        if self.burn_in_ready != expected_ready:
+            raise ValueError(
+                f"burn_in_ready ({self.burn_in_ready}) contradicts series_bar_count="
+                f"{self.series_bar_count} and burn_in_min_bars={self.burn_in_min_bars}."
+            )
+        expected_status: BurnInStatus = "READY" if self.burn_in_ready else "BURNING_IN"
+        if self.burn_in_status != expected_status:
+            raise ValueError(
+                f"burn_in_status ({self.burn_in_status!r}) contradicts burn_in_ready="
+                f"{self.burn_in_ready} (expected {expected_status!r})."
+            )
+        _require_non_negative_int(
+            self.vwap_session_missing_slots_so_far, "vwap_session_missing_slots_so_far"
+        )
         object.__setattr__(
             self,
             "ema_by_period",
@@ -400,6 +437,24 @@ class FeatureBatchSummary:
             raise ValueError(
                 f"burn_in_min_bars ({self.burn_in_min_bars}) does not match "
                 f"config.effective_min_burn_in_bars ({self.config.effective_min_burn_in_bars})."
+            )
+        _require_non_negative_int(self.input_count, "input_count")
+        _require_non_negative_int(self.output_count, "output_count")
+        if self.output_count != self.input_count:
+            raise ValueError(
+                f"output_count ({self.output_count}) must equal input_count ({self.input_count})."
+            )
+        _require_non_negative_int(self.intraday_gap_count, "intraday_gap_count")
+        if self.intraday_gap_count != len(self.intraday_gaps):
+            raise ValueError(
+                f"intraday_gap_count ({self.intraday_gap_count}) must equal "
+                f"len(intraday_gaps) ({len(self.intraday_gaps)})."
+            )
+        if self.calendar_validation_status != self.session_completeness.calendar_validation_status:
+            raise ValueError(
+                f"calendar_validation_status ({self.calendar_validation_status!r}) contradicts "
+                "session_completeness.calendar_validation_status "
+                f"({self.session_completeness.calendar_validation_status!r})."
             )
         object.__setattr__(self, "warnings", tuple(self.warnings))
 

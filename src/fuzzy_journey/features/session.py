@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from types import MappingProxyType
 from typing import Literal
 from zoneinfo import ZoneInfo
@@ -43,6 +43,7 @@ _BAR_DURATION = timedelta(minutes=BAR_INTERVAL_MINUTES)
 SessionStatus = Literal[
     "COMPLETE",
     "INCOMPLETE",
+    "PRE_OPEN",
     "IN_PROGRESS",
     "IN_PROGRESS_INCOMPLETE",
     "MISSING_SESSION",
@@ -51,6 +52,7 @@ SessionStatus = Literal[
 BatchCompletenessStatus = Literal[
     "COMPLETE",
     "INCOMPLETE",
+    "PRE_OPEN",
     "IN_PROGRESS",
     "MISSING_SESSIONS",
     "NOT_ASSESSED",
@@ -84,6 +86,27 @@ _EXPECTED_ELIGIBILITY_BY_SCHEDULE_ID: Mapping[str, str] = MappingProxyType(
 )
 
 
+def _validate_special_bounds(day: date, start: object, end: object, label: str) -> None:
+    if not isinstance(start, time) or not isinstance(end, time):
+        raise TypeError(f"{label} bounds for {day.isoformat()} must be datetime.time instances.")
+    if start.tzinfo is not None or end.tzinfo is not None:
+        raise ValueError(
+            f"{label} bounds for {day.isoformat()} must be naive IST local times "
+            "(tzinfo must be None)."
+        )
+    if end < start:
+        raise ValueError(
+            f"{label} continuous_end ({end.isoformat()}) precedes start ({start.isoformat()}) "
+            f"for {day.isoformat()}."
+        )
+    for name, bound in (("start", start), ("end", end)):
+        if bound.minute % BAR_INTERVAL_MINUTES != 0 or bound.second != 0 or bound.microsecond != 0:
+            raise ValueError(
+                f"{label} {name} time {bound.isoformat()} for {day.isoformat()} must align to the "
+                f"{BAR_INTERVAL_MINUTES}-minute bar-start grid."
+            )
+
+
 def _freeze_calendar(calendar: ExchangeCalendar | None) -> ExchangeCalendar | None:
     if calendar is None:
         return None
@@ -91,6 +114,17 @@ def _freeze_calendar(calendar: ExchangeCalendar | None) -> ExchangeCalendar | No
         raise TypeError(
             f"calendar must be ExchangeCalendar | None (got {type(calendar).__name__})."
         )
+    copied_special: dict[date, tuple[time, time]] = {}
+    for day, bounds in calendar.special_sessions.items():
+        if not isinstance(day, date) or isinstance(day, datetime):
+            raise TypeError(f"calendar.special_sessions key must be datetime.date (got {day!r}).")
+        if len(bounds) != 2:
+            raise ValueError(
+                f"calendar.special_sessions[{day.isoformat()}] must be a (start, end) pair."
+            )
+        start, end = bounds
+        _validate_special_bounds(day, start, end, "calendar.special_sessions")
+        copied_special[day] = (start, end)
     return ExchangeCalendar(
         holidays=frozenset(calendar.holidays),
         known_trading_dates=(
@@ -98,7 +132,7 @@ def _freeze_calendar(calendar: ExchangeCalendar | None) -> ExchangeCalendar | No
             if calendar.known_trading_dates is not None
             else None
         ),
-        special_sessions=MappingProxyType(dict(calendar.special_sessions)),
+        special_sessions=MappingProxyType(copied_special),
         calendar_complete=bool(calendar.calendar_complete),
     )
 
@@ -169,10 +203,27 @@ class SessionContext:
                 raise TypeError(
                     f"special_schedules value must be SessionSchedule (got {type(sched).__name__})."
                 )
-            if sched.continuous_end < sched.continuous_start:
+            if not sched.schedule_id.strip() or not sched.version.strip():
                 raise ValueError(
-                    f"special schedule '{sched.schedule_id}' continuous_end precedes start."
+                    f"special_schedules entry for {day.isoformat()} requires non-empty "
+                    "schedule_id and version."
                 )
+            if sched.effective_from is not None and day < sched.effective_from:
+                raise ValueError(
+                    f"special schedule '{sched.schedule_id}' effective_from "
+                    f"({sched.effective_from.isoformat()}) is after key {day.isoformat()}."
+                )
+            if sched.effective_to is not None and day > sched.effective_to:
+                raise ValueError(
+                    f"special schedule '{sched.schedule_id}' effective_to "
+                    f"({sched.effective_to.isoformat()}) is before key {day.isoformat()}."
+                )
+            _validate_special_bounds(
+                day,
+                sched.continuous_start,
+                sched.continuous_end,
+                f"special schedule '{sched.schedule_id}'",
+            )
             copied_special[day] = sched
         object.__setattr__(self, "special_schedules", MappingProxyType(copied_special))
 
@@ -542,8 +593,14 @@ def build_completeness_report(
         quarantined = ctx.quarantined_slots_by_date.get(day, ())
 
         if not observed:
-            if boundary_mode == "AS_OF_UTC" and not elapsed and future:
-                status: SessionStatus = "IN_PROGRESS"
+            missing_open: tuple[str, ...] = ()
+            if boundary_mode == "AS_OF_UTC" and future:
+                if not elapsed:
+                    status: SessionStatus = "PRE_OPEN"
+                else:
+                    # R9: session is still open; only elapsed slots are missing so far.
+                    status = "IN_PROGRESS_INCOMPLETE"
+                    missing_open = tuple(s.isoformat() for s in elapsed)
             elif authoritative and boundary_known:
                 status = "MISSING_SESSION"
                 missing_trading_dates.append(day.isoformat())
@@ -556,7 +613,7 @@ def build_completeness_report(
                     schedule_version=schedule.version,
                     expected_slot_count=len(expected),
                     observed_slot_count=0,
-                    missing_opening_slots=(),
+                    missing_opening_slots=missing_open,
                     missing_interior_slots=(),
                     missing_closing_slots=(),
                     future_pending_slots=tuple(s.isoformat() for s in future),
@@ -617,6 +674,8 @@ def build_completeness_report(
         batch_status = "INCOMPLETE"
     elif any(s.status == "IN_PROGRESS" for s in sessions):
         batch_status = "IN_PROGRESS"
+    elif any(s.status == "PRE_OPEN" for s in sessions):
+        batch_status = "PRE_OPEN"
     elif sessions:
         batch_status = "COMPLETE"
     else:
