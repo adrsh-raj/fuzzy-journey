@@ -349,10 +349,21 @@ class FeatureRecord:
         _require_sha256_hex(self.config_hash, "config_hash")
         _require_sha256_hex(self.series_input_digest, "series_input_digest")
         _require_sha256_hex(self.source_raw_sha256, "source_raw_sha256")
-        if isinstance(self.source_record_index, bool) or not isinstance(self.source_record_index, int) or self.source_record_index < 0:
+        if (
+            isinstance(self.source_record_index, bool)
+            or not isinstance(self.source_record_index, int)
+            or self.source_record_index < 0
+        ):
             raise ValueError("source_record_index must be a non-negative integer.")
-        for field_name in ("provider", "normalization_version", "corporate_action_adjustment_status", "canonical_schema_version"):
-            if not isinstance(getattr(self, field_name), str) or not getattr(self, field_name).strip():
+        required_string_fields = (
+            "provider",
+            "normalization_version",
+            "corporate_action_adjustment_status",
+            "canonical_schema_version",
+        )
+        for field_name in required_string_fields:
+            value = getattr(self, field_name)
+            if not isinstance(value, str) or not value.strip():
                 raise ValueError(f"{field_name} must be a non-empty string.")
         _require_positive_int(self.series_bar_count, "series_bar_count")
         _require_positive_int(self.vwap_session_bar_count, "vwap_session_bar_count")

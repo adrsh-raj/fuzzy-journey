@@ -187,8 +187,14 @@ def _validate_candle(
         value = getattr(candle, field_name)
         if not isinstance(value, str) or not value.strip():
             raise FeatureInputError(f"Record {index}: {field_name} must be a non-empty string.")
-    if isinstance(candle.source_record_index, bool) or not isinstance(candle.source_record_index, int) or candle.source_record_index < 0:
-        raise FeatureInputError(f"Record {index}: source_record_index must be a non-negative integer.")
+    if (
+        isinstance(candle.source_record_index, bool)
+        or not isinstance(candle.source_record_index, int)
+        or candle.source_record_index < 0
+    ):
+        raise FeatureInputError(
+            f"Record {index}: source_record_index must be a non-negative integer."
+        )
     if not isinstance(candle.exchange_local_date, str) or not candle.exchange_local_date.strip():
         raise FeatureInputError(f"Record {index}: exchange_local_date must not be empty.")
     if not isinstance(candle.exchange_local_time, str) or not candle.exchange_local_time.strip():
