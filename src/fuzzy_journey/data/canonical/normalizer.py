@@ -88,17 +88,35 @@ def load_phase1_manifest(
     manifest_path: Path,
     *,
     data_dir: Path,
+    allow_unsigned_manifest: bool = False,
 ) -> SourceManifestRef:
     """Load and validate a Phase 1 historical manifest JSON without touching raw bytes."""
     if not manifest_path.is_file():
         raise RawArtifactVerificationError(f"Phase 1 manifest not found: {manifest_path.name}.")
     try:
-        loaded = json.loads(manifest_path.read_text(encoding="utf-8"))
+        manifest_bytes = manifest_path.read_bytes()
+        loaded = json.loads(manifest_bytes.decode("utf-8"))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise RawArtifactVerificationError(f"Malformed Phase 1 manifest JSON: {exc}") from exc
 
     if not isinstance(loaded, Mapping):
         raise RawArtifactVerificationError("Phase 1 manifest root must be a JSON object.")
+
+    sidecar_path = manifest_path.with_suffix(manifest_path.suffix + ".sha256")
+    if sidecar_path.is_file():
+        expected_manifest_sha = sidecar_path.read_text(encoding="ascii").strip().lower()
+        actual_manifest_sha = hashlib.sha256(manifest_bytes).hexdigest()
+        if not _is_sha256_hex(expected_manifest_sha) or not hmac.compare_digest(
+            expected_manifest_sha, actual_manifest_sha
+        ):
+            raise RawArtifactVerificationError(
+                "Phase 1 manifest SHA256 sidecar mismatch; manifest metadata may have changed."
+            )
+    elif not allow_unsigned_manifest:
+        raise RawArtifactVerificationError(
+            "Phase 1 manifest has no detached .sha256 integrity sidecar. "
+            "For legacy artifacts, explicitly pass allow_unsigned_manifest=True after review."
+        )
 
     provider = loaded.get("provider")
     api_version = loaded.get("api_version")
@@ -110,6 +128,7 @@ def load_phase1_manifest(
     record_count = loaded.get("record_count")
     raw_file_path = loaded.get("raw_file_path")
     raw_sha256 = loaded.get("sha256")
+    raw_retrieved_at = loaded.get("retrieved_at_utc")
     adj_status = loaded.get("corporate_action_adjustment_status") or "unconfirmed"
     provenance = loaded.get("provenance") or ""
 
@@ -149,6 +168,15 @@ def load_phase1_manifest(
         raise RawArtifactVerificationError("Manifest 'raw_file_path' must be relative to data_dir.")
     if not isinstance(raw_sha256, str) or not _is_sha256_hex(raw_sha256):
         raise RawArtifactVerificationError("Manifest 'sha256' must be a 64-character hex digest.")
+    if not isinstance(raw_retrieved_at, str) or not raw_retrieved_at.strip():
+        raise RawArtifactVerificationError("Manifest missing non-empty 'retrieved_at_utc'.")
+    try:
+        retrieved_dt = datetime.fromisoformat(raw_retrieved_at.strip().replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise RawArtifactVerificationError("Manifest 'retrieved_at_utc' is invalid ISO 8601.") from exc
+    if retrieved_dt.tzinfo is None or retrieved_dt.utcoffset() is None:
+        raise RawArtifactVerificationError("Manifest 'retrieved_at_utc' must include a timezone offset.")
+    retrieved_at_utc = retrieved_dt.astimezone(UTC).isoformat()
 
     raw_symbol = loaded.get("symbol")
     trading_symbol = (
@@ -207,6 +235,7 @@ def load_phase1_manifest(
         cas_eligible_status=cas_status,
         cas_eligible_as_of_date=cas_as_of,
         provenance=str(provenance).strip(),
+        retrieved_at_utc=retrieved_at_utc,
     )
 
 
@@ -241,7 +270,7 @@ def resolve_and_verify_raw_artifact(
 
 
 def _serialize_raw_row(row: object) -> str:
-    return json.dumps(row, sort_keys=True, separators=(",", ":"), allow_nan=True)
+    return json.dumps(row, sort_keys=True, separators=(",", ":"), allow_nan=False)
 
 
 def _is_finite_positive_number(value: object) -> bool:
@@ -304,8 +333,13 @@ def normalize_raw_artifact(
     if not math.isfinite(outlier_max_bar_range_pct) or outlier_max_bar_range_pct <= 0.0:
         raise CanonicalPipelineError("outlier_max_bar_range_pct must be a finite positive float.")
 
+    if not isinstance(historical_cas_eligibility_confirmed, bool):
+        raise CanonicalPipelineError("historical_cas_eligibility_confirmed must be an actual bool.")
+    if source.cas_eligible_at_retrieval is not None and not isinstance(source.cas_eligible_at_retrieval, bool):
+        raise CanonicalPipelineError("source.cas_eligible_at_retrieval must be bool or None.")
     norm_ver = normalization_version.strip()
     ingest_ts = ingested_at_utc if ingested_at_utc is not None else datetime.now(UTC).isoformat()
+    retrieved_dt = datetime.fromisoformat(source.retrieved_at_utc.replace("Z", "+00:00")).astimezone(UTC)
     if source.exchange_timezone != DEFAULT_EXCHANGE_TIMEZONE:
         raise RawArtifactVerificationError(
             f"SourceManifestRef 'exchange_timezone' must be '{DEFAULT_EXCHANGE_TIMEZONE}' "
@@ -320,8 +354,11 @@ def normalize_raw_artifact(
     to_date = _optional_iso_date(source.to_date)
 
     try:
-        payload = json.loads(raw_bytes.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        payload = json.loads(
+            raw_bytes.decode("utf-8"),
+            parse_constant=lambda token: (_ for _ in ()).throw(ValueError(f"Invalid JSON constant {token}")),
+        )
+    except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
         raise RawArtifactVerificationError(f"Malformed historical raw JSON: {exc}") from exc
     if not isinstance(payload, Mapping) or payload.get("status") != "success":
         raise RawArtifactVerificationError(
@@ -432,9 +469,11 @@ def normalize_raw_artifact(
                     utc_dt = parsed_ts.astimezone(UTC)
                     ist_dt = utc_dt.astimezone(tz)
                     bar_start_utc = utc_dt.isoformat()
-                    bar_end_utc = (
-                        utc_dt + timedelta(minutes=EXPECTED_INTERVAL_MINUTES)
-                    ).isoformat()
+                    bar_end_dt = utc_dt + timedelta(minutes=EXPECTED_INTERVAL_MINUTES)
+                    bar_end_utc = bar_end_dt.isoformat()
+                    if bar_end_dt > retrieved_dt:
+                        reasons.append("FORMING_OR_FUTURE_BAR_PAST_WATERMARK")
+                        messages.append("Candle completes after source manifest retrieved_at_utc.")
                     local_date_str = ist_dt.date().isoformat()
                     local_time_str = ist_dt.time().isoformat()
 
@@ -448,6 +487,14 @@ def normalize_raw_artifact(
                         messages.append("Timestamp does not align to 5-minute IST bar-start grid.")
 
                     bar_date = ist_dt.date()
+                    if (from_date is not None and bar_date < from_date) or (
+                        to_date is not None and bar_date > to_date
+                    ):
+                        reasons.append("OUTSIDE_MANIFEST_DATE_RANGE")
+                        messages.append(
+                            f"Candle IST date {bar_date.isoformat()} falls outside manifest "
+                            f"range [{from_date}, {to_date}]."
+                        )
                     bar_time = ist_dt.timetz().replace(tzinfo=None)
                     is_trading_day = _is_expected_trading_day(bar_date, cal, all_holidays)
                     schedule, day_status = _get_schedule(bar_date)
@@ -689,7 +736,7 @@ def normalize_raw_artifact(
             cas_slots[d].add(ist_slot)
 
     missing_trading_dates: list[str] = []
-    calendar_authoritative = cal.calendar_complete or cal.known_trading_dates is not None
+    calendar_authoritative = cal.calendar_complete or bool(cal.known_trading_dates)
     if from_date is not None and to_date is not None and from_date <= to_date:
         for day in _date_range(from_date, to_date):
             if _is_expected_trading_day(day, cal, all_holidays):

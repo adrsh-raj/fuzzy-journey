@@ -15,13 +15,7 @@ DEFAULT_OUTLIER_MAX_BAR_RANGE_PCT = 0.20
 
 # Operational execution timestamp intentionally excluded from replay equivalence so
 # re-running identical data later does not raise a spurious conflict.
-REPLAY_EQUIVALENCE_EXCLUDED_FIELDS: tuple[str, ...] = (
-    "ingested_at_utc",
-    "original_source_timestamp",
-    "source_raw_sha256",
-    "source_record_index",
-    "trading_symbol",
-)
+REPLAY_EQUIVALENCE_EXCLUDED_FIELDS: tuple[str, ...] = ("ingested_at_utc",)
 
 
 class RowOutcome(StrEnum):
@@ -79,11 +73,13 @@ class CanonicalCandle:
             "exchange": self.exchange,
             "segment": self.segment,
             "instrument_key": self.instrument_key,
+            "trading_symbol": self.trading_symbol,
             "interval": self.interval,
             "bar_start_utc": self.bar_start_utc,
             "bar_end_utc": self.bar_end_utc,
             "exchange_local_date": self.exchange_local_date,
             "exchange_local_time": self.exchange_local_time,
+            "original_source_timestamp": self.original_source_timestamp,
             "open": self.open,
             "high": self.high,
             "low": self.low,
@@ -96,6 +92,8 @@ class CanonicalCandle:
             "cas_eligible_status": self.cas_eligible_status,
             "historical_cas_eligibility_status": self.historical_cas_eligibility_status,
             "provider": self.provider,
+            "source_raw_sha256": self.source_raw_sha256,
+            "source_record_index": self.source_record_index,
             "corporate_action_adjustment_status": self.corporate_action_adjustment_status,
             "normalization_version": self.normalization_version,
             "schema_version": self.schema_version,
@@ -181,7 +179,6 @@ class SourceManifestRef:
     cas_eligible_status: str
     cas_eligible_as_of_date: str | None
     provenance: str
-    retrieved_at_utc: str
 
 
 @dataclass(frozen=True)
