@@ -194,6 +194,7 @@ def test_manifest_sidecar_rejects_metadata_tampering_and_legacy_opt_in(tmp_path:
     legacy_source = load_phase1_manifest(legacy, data_dir=tmp_path, allow_unsigned_manifest=True)
     assert legacy_source.instrument_key == KEY
 
+
 @pytest.mark.unit
 def test_overlapping_refetch_keeps_source_provenance_without_false_conflict(tmp_path: Path) -> None:
     row_a = ["2026-12-07T09:15:00+05:30", 100.0, 101.0, 99.0, 100.5, 500]
@@ -219,6 +220,7 @@ def test_overlapping_refetch_keeps_source_provenance_without_false_conflict(tmp_
     with sqlite3.connect(db_path) as connection:
         assert connection.execute("SELECT COUNT(*) FROM canonical_candles").fetchone()[0] == 1
         assert connection.execute("SELECT COUNT(*) FROM canonical_observations").fetchone()[0] == 2
+
 
 @pytest.mark.unit
 def test_pre_cas_legacy_cas_and_revised_cas_separation(tmp_path: Path) -> None:
