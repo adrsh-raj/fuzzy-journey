@@ -104,7 +104,12 @@ def load_phase1_manifest(
 
     sidecar_path = manifest_path.with_suffix(manifest_path.suffix + ".sha256")
     if sidecar_path.is_file():
-        expected_manifest_sha = sidecar_path.read_text(encoding="ascii").strip().lower()
+        try:
+            expected_manifest_sha = sidecar_path.read_text(encoding="ascii").strip().lower()
+        except (OSError, UnicodeDecodeError) as exc:
+            raise RawArtifactVerificationError(
+                "Unable to read Phase 1 manifest SHA256 sidecar."
+            ) from exc
         actual_manifest_sha = hashlib.sha256(manifest_bytes).hexdigest()
         if not _is_sha256_hex(expected_manifest_sha) or not hmac.compare_digest(
             expected_manifest_sha, actual_manifest_sha
