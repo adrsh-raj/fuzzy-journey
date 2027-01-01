@@ -1,6 +1,6 @@
 # Fuzzy Journey — AI-Assisted Equity Trading Intelligence
 
-**Status:** Phase 0 completed (PR #1 merged on 2026-12-31) / Phase 1 authorized by owner on 2026-12-31 — implementation may begin  
+**Status:** Phase 0 completed (PR #1 merged on 2026-12-31) / Phase 1 completed (PR #3 merged at `8fa9ab5fcef06249f7ab8aaec72c9932bc26b34a`) / Phase 2 authorized by owner on 2027-01-01 — implementation in progress  
 **Market:** Indian NSE cash equities  
 **Primary timeframe:** 5-minute bars  
 **Initial mode:** Research, backtesting, and paper trading only  
@@ -131,7 +131,7 @@ Adapt to the actual implementation only after documenting the chosen stack.
 
 ### Phase 1 — Data-source and instrument foundation
 
-**Status:** Authorized by owner on 2026-12-31; implementation may begin. Acceptance gate remains pending.
+**Status:** Completed and merged into `main` through PR #3 (`8fa9ab5fcef06249f7ab8aaec72c9932bc26b34a`).
 - Confirm permitted provider, API entitlements, NSE cash instruments, symbol/token mapping, timestamps/timezone, corporate actions, and historical retention.
 - Implement provider interface and one provider adapter only after confirming its current API contract.
 - Support 5-minute historical OHLCV first; document rate limits, missing bars, adjustment policy, and licensing.
@@ -140,12 +140,15 @@ Adapt to the actual implementation only after documenting the chosen stack.
 **Gate:** a reproducible sample dataset with provenance, schema validation, gap/duplicate checks, and provider contract tests. No secret values committed.
 
 ### Phase 2 — Canonical data pipeline
-- Normalize timestamps to Asia/Kolkata for exchange sessions and store UTC consistently where appropriate.
-- Define canonical candle schema: instrument, interval, start/end timestamp, OHLC, volume, source, ingestion time, adjustment status.
-- Validate OHLC invariants, duplicates, gaps, session boundaries, zero/missing volume, and outliers.
-- Preserve immutable raw source records and make transformations reproducible.
 
-**Gate:** deterministic ingestion is idempotent; bad records are quarantined and reported rather than silently repaired.
+**Status:** Authorized by owner on 2027-01-01; implementation in progress on `feat/phase-2-canonical-data-pipeline` (Draft PR pending independent review).
+- Normalize provider timestamps using their actual timezone offset to canonical UTC (`bar_start_utc`, exclusive `bar_end_utc = bar_start_utc + 5m`) while preserving `exchange_local_date`/`exchange_local_time` in `Asia/Kolkata` and `original_source_timestamp`.
+- Define versioned canonical 5-minute OHLCV schema (`CANONICAL_SCHEMA_VERSION = "1.0"`) keyed by `instrument_key` (not trading symbol alone), recording session class (`continuous` / `closing_auction` / `unclassified_extended`), CAS v2.0 schedule ID/version, historical CAS assessment, source raw SHA256, source record index, ingestion timestamp, `corporate_action_adjustment_status="unconfirmed"`, and `normalization_version`.
+- Storage decision (`docs/DECISIONS/0001-phase-2-canonical-storage-sqlite.md`): local standard-library SQLite (`WAL`, `synchronous=FULL`, strict `UNIQUE`/`CHECK` constraints, explicit transactions) behind the modular `CanonicalStore` protocol so PostgreSQL can replace it later when measured concurrency/throughput justifies it.
+- Row-level validation & quarantine: deterministic outcomes (`accepted`, `quarantined`, `duplicate_unchanged`, `source_conflict`). Bad rows, unconfirmed historical CAS-window rows, and source conflicts are quarantined with verbatim raw payload, provenance, and reason codes — never silently repaired or dropped. Zero-volume rows are preserved with `ZERO_VOLUME`; wide-range outliers are flagged with `HIGH_INTRABAR_RANGE_OUTLIER` (reviewable threshold, never discarded).
+- Immutable raw provenance & idempotency: verify raw path confinement inside `data_dir` and raw SHA256 against Phase 1 manifest before reading; refuse mismatch. Uniqueness enforced by DB constraint on `(provider, instrument_key, interval, bar_start_utc, corporate_action_adjustment_status, normalization_version)`. Identical replays are unchanged no-ops; conflicting values preserve the existing row and quarantine the incoming row; version changes create explicit versioned rows. Failed batches roll back atomically.
+
+**Gate:** deterministic ingestion is idempotent; raw SHA256 mismatches are refused; bad/ambiguous/conflicting records are quarantined and reported rather than silently repaired; transaction rollback and dry-run leave zero unintended mutations; all mocked tests, lint/type/build checks, and CI pass.
 
 ### Phase 3 — Technical feature engine
 - Implement EMA, RSI, ATR, session VWAP, rolling volume, returns, volatility, and trend/regime descriptors.
@@ -234,4 +237,4 @@ If a check cannot be run, report it as NOT RUN; never claim it passed. Do not st
 
 ## 9. Immediate next action
 
-**Phase 0 is completed** and merged into `main` via PR #1. **Phase 1 is authorized** by the owner on 2026-12-31. Implement only the Phase 1 data-source and instrument foundation. Do not begin Phase 2, feature engineering, signal generation, backtesting, ML training, or live order execution without separate explicit authorization.
+**Phase 0 is completed** (PR #1 merged) and **Phase 1 is completed** (PR #3 merged at `8fa9ab5fcef06249f7ab8aaec72c9932bc26b34a`). **Phase 2 is authorized** by the owner on 2027-01-01; implementation is in progress on `feat/phase-2-canonical-data-pipeline`. Implement only the Phase 2 canonical data pipeline (canonical schema, local SQLite store behind a modular protocol, row-level validation/quarantine, idempotent ingestion, manifests, CLI, ADR, and tests). Do **not** begin Phase 3 (feature engine), signal generation, backtesting, ML training, PostgreSQL server deployment, or live order execution without separate explicit authorization.
