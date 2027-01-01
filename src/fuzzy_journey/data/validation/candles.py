@@ -26,6 +26,7 @@ import math
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, field
+from types import MappingProxyType
 from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
@@ -79,6 +80,36 @@ class ExchangeCalendar:
             object.__setattr__(self, name, frozenset(values))
         if not isinstance(self.special_sessions, Mapping):
             raise TypeError("special_sessions must be a mapping.")
+        frozen_specials: dict[date, tuple[time, time]] = {}
+        for day, bounds in self.special_sessions.items():
+            if not isinstance(day, date) or isinstance(day, datetime):
+                raise TypeError("special_sessions keys must be date-only values.")
+            if (
+                isinstance(bounds, (str, bytes, bytearray))
+                or not isinstance(bounds, Sequence)
+                or len(bounds) != 2
+            ):
+                raise TypeError(
+                    f"special_sessions[{day.isoformat()}] must be a (start, end) pair."
+                )
+            start, end = bounds
+            if not isinstance(start, time) or not isinstance(end, time):
+                raise TypeError("special-session bounds must be datetime.time values.")
+            if start.tzinfo is not None or end.tzinfo is not None:
+                raise ValueError("special-session times must be naive Asia/Kolkata local times.")
+            if end < start:
+                raise ValueError("special-session end must not precede its start.")
+            for label, bound in (("start", start), ("end", end)):
+                if (
+                    bound.minute % 5 != 0
+                    or bound.second != 0
+                    or bound.microsecond != 0
+                ):
+                    raise ValueError(
+                        f"special-session {label} must align to the 5-minute bar grid."
+                    )
+            frozen_specials[day] = (start, end)
+        object.__setattr__(self, "special_sessions", MappingProxyType(frozen_specials))
 
 
 @dataclass(frozen=True)

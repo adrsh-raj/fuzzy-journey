@@ -287,6 +287,12 @@ def fetch_and_persist_sample_history(
     )
     if not isinstance(historical_cas_eligibility_confirmed, bool):
         raise ValueError("historical_cas_eligibility_confirmed must be an actual bool.")
+    for candle_index, candle in enumerate(result.candles):
+        timestamp = candle.timestamp
+        if timestamp.tzinfo is None or timestamp.utcoffset() is None:
+            raise ValueError(
+                f"Provider candle {candle_index} timestamp must include a timezone offset."
+            )
     eff_cas_eligible = cas_eligible
     eff_cas_status = cas_eligible_status
     eff_cas_as_of = cas_eligible_as_of_date

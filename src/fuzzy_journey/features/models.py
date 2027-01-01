@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -93,6 +94,8 @@ def _freeze_int_float_mapping(
             raise TypeError(
                 f"{name} value for period {key} must be float | None (got {type(value).__name__})."
             )
+        if value is not None and not math.isfinite(float(value)):
+            raise ValueError(f"{name} value for period {key} must be finite.")
         copied[key] = float(value) if value is not None else None
     return MappingProxyType(copied)
 
@@ -283,6 +286,22 @@ class FeatureRecord:
     log_returns: Mapping[int, float | None] = field(default_factory=lambda: MappingProxyType({}))
 
     def __post_init__(self) -> None:
+        for field_name in (
+            "rsi",
+            "atr",
+            "session_vwap_proxy",
+            "volume_sma",
+            "relative_volume",
+            "realized_volatility",
+            "atr_normalized_ema_spread",
+        ):
+            value = getattr(self, field_name)
+            if value is not None and (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(float(value))
+            ):
+                raise ValueError(f"{field_name} must be a finite number or None.")
         if self.available_at_utc != self.bar_end_utc:
             raise ValueError(
                 "available_at_utc must equal bar_end_utc "
@@ -317,6 +336,11 @@ class FeatureRecord:
         _require_sha256_hex(self.config_hash, "config_hash")
         _require_sha256_hex(self.series_input_digest, "series_input_digest")
         _require_sha256_hex(self.source_raw_sha256, "source_raw_sha256")
+        if isinstance(self.source_record_index, bool) or not isinstance(self.source_record_index, int) or self.source_record_index < 0:
+            raise ValueError("source_record_index must be a non-negative integer.")
+        for field_name in ("provider", "normalization_version", "corporate_action_adjustment_status", "canonical_schema_version"):
+            if not isinstance(getattr(self, field_name), str) or not getattr(self, field_name).strip():
+                raise ValueError(f"{field_name} must be a non-empty string.")
         _require_positive_int(self.series_bar_count, "series_bar_count")
         _require_positive_int(self.vwap_session_bar_count, "vwap_session_bar_count")
         if self.vwap_session_bar_count > self.series_bar_count:

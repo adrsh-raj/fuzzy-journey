@@ -53,6 +53,7 @@ CREATE TABLE IF NOT EXISTS canonical_candles (
         length(bar_end_utc) = 25
         AND substr(bar_end_utc, -6) = '+00:00'
         AND julianday(bar_end_utc) > julianday(bar_start_utc)
+        AND ROUND((julianday(bar_end_utc) - julianday(bar_start_utc)) * 86400.0) = 300
     ),
     exchange_local_date TEXT NOT NULL,
     exchange_local_time TEXT NOT NULL,

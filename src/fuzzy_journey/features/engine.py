@@ -171,6 +171,17 @@ def _validate_candle(
         )
     if not candle.instrument_key.strip():
         raise FeatureInputError(f"Record {index}: instrument_key must not be empty.")
+    for field_name in (
+        "provider",
+        "normalization_version",
+        "corporate_action_adjustment_status",
+        "schema_version",
+    ):
+        value = getattr(candle, field_name)
+        if not isinstance(value, str) or not value.strip():
+            raise FeatureInputError(f"Record {index}: {field_name} must be a non-empty string.")
+    if isinstance(candle.source_record_index, bool) or not isinstance(candle.source_record_index, int) or candle.source_record_index < 0:
+        raise FeatureInputError(f"Record {index}: source_record_index must be a non-negative integer.")
     if not isinstance(candle.exchange_local_date, str) or not candle.exchange_local_date.strip():
         raise FeatureInputError(f"Record {index}: exchange_local_date must not be empty.")
     if not isinstance(candle.exchange_local_time, str) or not candle.exchange_local_time.strip():
@@ -385,7 +396,7 @@ class FeatureEngine:
                 f"{validated.instrument_key}:{validated.interval}:"
                 f"{validated.normalization_version}:{validated.corporate_action_adjustment_status}"
             )
-            next_series_start_utc = validated.bar_start_utc
+            next_series_start_utc = bar_start.isoformat()
         else:
             if validated.instrument_key != self._instrument_key:
                 raise FeatureInputError(
@@ -418,7 +429,7 @@ class FeatureEngine:
                 self._corporate_action_status or validated.corporate_action_adjustment_status
             )
             next_series_id = self._series_id or ""
-            next_series_start_utc = self._series_start_utc or validated.bar_start_utc
+            next_series_start_utc = self._series_start_utc or bar_start.isoformat()
 
         if self._prev_bar_start is not None:
             if bar_start == self._prev_bar_start:

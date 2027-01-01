@@ -100,7 +100,13 @@ class VolatilityRegimeIndicator:
     ) -> None:
         if isinstance(lookback, bool) or not isinstance(lookback, int) or lookback <= 0:
             raise ValueError(f"lookback must be a positive integer (got {lookback!r}).")
-        if not (1 <= low_percentile < high_percentile <= 99):
+        if (
+            isinstance(low_percentile, bool)
+            or not isinstance(low_percentile, int)
+            or isinstance(high_percentile, bool)
+            or not isinstance(high_percentile, int)
+            or not (1 <= low_percentile < high_percentile <= 99)
+        ):
             raise ValueError(
                 "percentiles must satisfy 1 <= low_percentile < high_percentile <= 99 "
                 f"(got low={low_percentile}, high={high_percentile})."
