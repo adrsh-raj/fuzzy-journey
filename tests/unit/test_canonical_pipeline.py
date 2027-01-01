@@ -139,6 +139,83 @@ def test_utc_and_ist_timestamp_normalization_and_bar_end_convention(tmp_path: Pa
     assert "NON_EXCHANGE_SOURCE_OFFSET" in second.quality_flags
 
 
+
+
+@pytest.mark.unit
+def test_retrieval_watermark_quarantines_forming_candles_and_accepts_boundary(tmp_path: Path) -> None:
+    row = ["2026-12-07T09:15:00+05:30", 100.0, 101.0, 99.0, 100.5, 500]
+    manifest, _, _ = _write_phase1_fixture(
+        tmp_path,
+        [row],
+        retrieved_at_utc="2026-12-07T03:49:00+00:00",  # 09:19 IST; bar completes at 09:20
+    )
+    source = load_phase1_manifest(manifest, data_dir=tmp_path)
+    batch = normalize_raw_artifact(source, resolve_and_verify_raw_artifact(source, data_dir=tmp_path), ingested_at_utc=FIXED_INGEST)
+    assert batch.accepted_candles == ()
+    assert len(batch.quarantine_records) == 1
+    assert "FORMING_OR_FUTURE_BAR_PAST_WATERMARK" in batch.quarantine_records[0].reason_codes
+
+    boundary_manifest, _, _ = _write_phase1_fixture(
+        tmp_path,
+        [row],
+        raw_name="boundary.json",
+        manifest_name="boundary.json",
+        retrieved_at_utc="2026-12-07T03:50:00+00:00",  # exact exclusive bar end
+    )
+    boundary_source = load_phase1_manifest(boundary_manifest, data_dir=tmp_path)
+    boundary_batch = normalize_raw_artifact(
+        boundary_source,
+        resolve_and_verify_raw_artifact(boundary_source, data_dir=tmp_path),
+        ingested_at_utc=FIXED_INGEST,
+    )
+    assert len(boundary_batch.accepted_candles) == 1
+
+
+@pytest.mark.unit
+def test_manifest_sidecar_rejects_metadata_tampering_and_legacy_opt_in(tmp_path: Path) -> None:
+    row = ["2026-12-07T09:15:00+05:30", 100.0, 101.0, 99.0, 100.5, 500]
+    manifest, _, _ = _write_phase1_fixture(tmp_path, [row])
+    original = json.loads(manifest.read_text(encoding="utf-8"))
+    original["instrument_key"] = "NSE_EQ|INE009A01021"
+    manifest.write_text(json.dumps(original, indent=2), encoding="utf-8")
+    with pytest.raises(RawArtifactVerificationError, match="sidecar mismatch"):
+        load_phase1_manifest(manifest, data_dir=tmp_path)
+
+    legacy, _, _ = _write_phase1_fixture(
+        tmp_path, [row], raw_name="legacy.json", manifest_name="legacy.json"
+    )
+    legacy.with_suffix(legacy.suffix + ".sha256").unlink()
+    with pytest.raises(RawArtifactVerificationError, match="no detached"):
+        load_phase1_manifest(legacy, data_dir=tmp_path)
+    assert load_phase1_manifest(legacy, data_dir=tmp_path, allow_unsigned_manifest=True).instrument_key == KEY
+
+
+@pytest.mark.unit
+def test_overlapping_refetch_keeps_source_provenance_without_false_conflict(tmp_path: Path) -> None:
+    row_a = ["2026-12-07T09:15:00+05:30", 100.0, 101.0, 99.0, 100.5, 500]
+    row_b = [*row_a, {"retrieval_note": "different raw provider payload"}]
+    manifest_a, _, raw_a = _write_phase1_fixture(
+        tmp_path, [row_a], raw_name="overlap_a.json", manifest_name="overlap_a.json"
+    )
+    manifest_b, _, raw_b = _write_phase1_fixture(
+        tmp_path, [row_b], raw_name="overlap_b.json", manifest_name="overlap_b.json"
+    )
+    assert raw_a != raw_b
+    source_a = load_phase1_manifest(manifest_a, data_dir=tmp_path)
+    source_b = load_phase1_manifest(manifest_b, data_dir=tmp_path)
+    batch_a = normalize_raw_artifact(source_a, raw_a, ingested_at_utc=FIXED_INGEST)
+    batch_b = normalize_raw_artifact(source_b, raw_b, ingested_at_utc=FIXED_INGEST)
+    db_path = tmp_path / "canonical" / "overlap.sqlite3"
+    with SQLiteCanonicalStore(db_path) as store:
+        assert store.ingest_batch(batch_a).accepted_inserted == 1
+        result = store.ingest_batch(batch_b)
+        assert result.accepted_inserted == 0
+        assert result.duplicate_unchanged == 1
+        assert result.source_conflicts == 0
+    with sqlite3.connect(db_path) as connection:
+        assert connection.execute("SELECT COUNT(*) FROM canonical_candles").fetchone()[0] == 1
+        assert connection.execute("SELECT COUNT(*) FROM canonical_observations").fetchone()[0] == 2
+
 @pytest.mark.unit
 def test_pre_cas_legacy_cas_and_revised_cas_separation(tmp_path: Path) -> None:
     # 1. Pre-CAS (2026-07-31): full 75 continuous bars even with later BOD flag.
