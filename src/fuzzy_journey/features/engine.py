@@ -23,6 +23,7 @@ from fuzzy_journey.data.validation.candles import DEFAULT_EXCHANGE_TIMEZONE
 from fuzzy_journey.data.validation.schedules import SessionSchedule
 from fuzzy_journey.features.config import (
     BURN_IN_POLICY_VERSION,
+    CONFIG_HASH_VERSION,
     FEATURE_ENGINE_VERSION,
     FEATURE_SCHEMA_VERSION,
     SERIES_DIGEST_VERSION,
@@ -40,6 +41,7 @@ from fuzzy_journey.features.indicators.volume import RollingVolumeIndicator
 from fuzzy_journey.features.indicators.vwap import SessionVWAPProxyIndicator
 from fuzzy_journey.features.models import (
     CALENDAR_NOT_ASSESSED_WARNING,
+    COMPLETENESS_BOUNDARY_WARNING,
     CONTINUOUS_SESSION_CLASS,
     CORPORATE_ACTION_WARNING,
     INTRADAY_GAP_WARNING,
@@ -102,12 +104,19 @@ def _canonical_float_token(value: float) -> str:
 
 
 def _canonical_observation_bytes(candle: CanonicalCandle) -> bytes:
-    """Serialize feature-affecting canonical market observation fields deterministically.
+    """Serialize canonical feature-computation inputs deterministically.
 
-    Intentionally excludes raw-file provenance (``source_raw_sha256``,
-    ``source_record_index``, ``ingested_at_utc``) and mutable ``trading_symbol`` so
-    identical canonical market observations yield the same rolling series digest
-    regardless of which raw artifact delivered them.
+    Contract (R7): ``series_input_digest`` fingerprints **canonical feature-computation
+    inputs only** — timestamps, instrument/interval identity, session classification,
+    schedule ID/version, corporate-action status, OHLCV, and ``open_interest``.
+
+    Intentionally excluded:
+    - Raw-file/delivery provenance (``source_raw_sha256``, ``source_record_index``,
+      ``ingested_at_utc``) and mutable ``trading_symbol``, so identical canonical
+      observations delivered by different raw artifacts yield identical series digests.
+    - Non-arithmetic canonical metadata (``quality_flags`` and
+      ``canonical_schema_version``), which remain preserved verbatim on each
+      ``FeatureRecord`` rather than altering the numeric input-series digest.
     """
     payload = {
         "bar_end_utc": candle.bar_end_utc,
@@ -311,9 +320,26 @@ class FeatureEngine:
         self._prev_bar_end: datetime | None = None
         self._prev_bar_end_str: str | None = None
         self._prev_local_date: str | None = None
-        self._intraday_gaps: list[IntradayGap] = []
+        self._intraday_gaps: tuple[IntradayGap, ...] = ()
         self._observed_by_date: dict[date, frozenset[datetime]] = {}
         self._schedules_by_date: dict[date, SessionSchedule] = {}
+
+    def _stage_tracking_state(
+        self,
+        *,
+        bar_date: date,
+        ist_start: datetime,
+        prior_observed: frozenset[datetime],
+        schedule: SessionSchedule,
+        new_gap: IntradayGap | None,
+    ) -> tuple[
+        tuple[IntradayGap, ...], dict[date, frozenset[datetime]], dict[date, SessionSchedule]
+    ]:
+        """Prebuild next immutable/copied tracking containers before atomic commit (R5)."""
+        next_gaps = (*self._intraday_gaps, new_gap) if new_gap is not None else self._intraday_gaps
+        next_observed = {**self._observed_by_date, bar_date: prior_observed | {ist_start}}
+        next_schedules = {**self._schedules_by_date, bar_date: schedule}
+        return next_gaps, next_observed, next_schedules
 
     @property
     def config(self) -> FeatureConfig:
@@ -509,6 +535,7 @@ class FeatureEngine:
             corporate_action_adjustment_status=validated.corporate_action_adjustment_status,
             feature_schema_version=FEATURE_SCHEMA_VERSION,
             feature_engine_version=FEATURE_ENGINE_VERSION,
+            config_hash_version=CONFIG_HASH_VERSION,
             config_hash=self._config.config_hash,
             series_id=next_series_id,
             series_start_utc=next_series_start_utc,
@@ -542,7 +569,18 @@ class FeatureEngine:
             log_returns=log_returns,
         )
 
-        # Atomic commit block: reference assignments only, zero fallible operations.
+        # Stage next tracking containers completely before commit (R5).
+        next_intraday_gaps, next_observed_by_date, next_schedules_by_date = (
+            self._stage_tracking_state(
+                bar_date=bar_date,
+                ist_start=ist_start,
+                prior_observed=prior_observed,
+                schedule=schedule,
+                new_gap=new_gap,
+            )
+        )
+
+        # Atomic commit block: pure reference assignments only (zero allocation/mutation).
         self._emas = work_emas
         self._rsi = work_rsi
         self._atr = work_atr
@@ -565,10 +603,9 @@ class FeatureEngine:
         self._prev_bar_end_str = validated.bar_end_utc
         self._prev_local_date = validated.exchange_local_date
         self._count = next_count
-        if new_gap is not None:
-            self._intraday_gaps.append(new_gap)
-        self._observed_by_date[bar_date] = prior_observed | {ist_start}
-        self._schedules_by_date[bar_date] = schedule
+        self._intraday_gaps = next_intraday_gaps
+        self._observed_by_date = next_observed_by_date
+        self._schedules_by_date = next_schedules_by_date
 
         return record
 
@@ -589,6 +626,8 @@ class FeatureEngine:
             batch_warnings.append(SERIES_BURN_IN_INCOMPLETE_WARNING)
         if completeness.calendar_validation_status == "NOT_ASSESSED":
             batch_warnings.append(CALENDAR_NOT_ASSESSED_WARNING)
+        if completeness.completeness_boundary_mode == "UNSPECIFIED":
+            batch_warnings.append(COMPLETENESS_BOUNDARY_WARNING)
         if completeness.missing_trading_dates:
             batch_warnings.append(MISSING_SESSION_WARNING)
         has_partial_observed = any(
@@ -604,11 +643,12 @@ class FeatureEngine:
             input_count=self._count,
             output_count=self._count,
             intraday_gap_count=len(self._intraday_gaps),
-            intraday_gaps=tuple(self._intraday_gaps),
+            intraday_gaps=self._intraday_gaps,
             corporate_action_adjustment_status=self._corporate_action_status,
             normalization_version=self._normalization_version,
             feature_schema_version=FEATURE_SCHEMA_VERSION,
             feature_engine_version=FEATURE_ENGINE_VERSION,
+            config_hash_version=CONFIG_HASH_VERSION,
             config_hash=self._config.config_hash,
             burn_in_policy_version=BURN_IN_POLICY_VERSION,
             burn_in_min_bars=self._config.effective_min_burn_in_bars,

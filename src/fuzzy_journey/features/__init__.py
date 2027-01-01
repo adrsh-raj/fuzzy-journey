@@ -22,6 +22,7 @@ from fuzzy_journey.features.engine import (
 )
 from fuzzy_journey.features.models import (
     CALENDAR_NOT_ASSESSED_WARNING,
+    COMPLETENESS_BOUNDARY_WARNING,
     CORPORATE_ACTION_WARNING,
     INTRADAY_GAP_WARNING,
     MISSING_SESSION_WARNING,
@@ -41,6 +42,7 @@ from fuzzy_journey.features.session import SessionContext
 __all__ = [
     "BURN_IN_POLICY_VERSION",
     "CALENDAR_NOT_ASSESSED_WARNING",
+    "COMPLETENESS_BOUNDARY_WARNING",
     "CONFIG_HASH_VERSION",
     "CORPORATE_ACTION_WARNING",
     "FEATURE_ENGINE_VERSION",

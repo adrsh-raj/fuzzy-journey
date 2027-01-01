@@ -16,6 +16,7 @@ from fuzzy_journey.data.validation.schedules import SessionSchedule
 from fuzzy_journey.features import (
     BURN_IN_POLICY_VERSION,
     CALENDAR_NOT_ASSESSED_WARNING,
+    COMPLETENESS_BOUNDARY_WARNING,
     CONFIG_HASH_VERSION,
     FEATURE_ENGINE_VERSION,
     FEATURE_SCHEMA_VERSION,
@@ -23,9 +24,11 @@ from fuzzy_journey.features import (
     SERIES_BURN_IN_INCOMPLETE_WARNING,
     SERIES_DIGEST_VERSION,
     SESSION_VWAP_PROXY_PARTIAL_WARNING,
+    FeatureBatchSummary,
     FeatureConfig,
     FeatureEngine,
     FeatureInputError,
+    FeatureRecord,
     SessionContext,
     compute_feature_batch,
     compute_features,
@@ -300,7 +303,7 @@ def test_f2_rejects_off_grid_weekend_holiday_out_of_session_and_bad_schedule() -
         compute_features(
             (_candle(datetime(2026, 7, 1, 9, 15, tzinfo=IST)),), session_context=known_ctx
         )
-    with pytest.raises(FeatureInputError, match="not in known_trading_dates"):
+    with pytest.raises(FeatureInputError, match="weekend"):
         compute_features(
             (_candle(datetime(2026, 7, 5, 10, 0, tzinfo=IST)),), session_context=known_ctx
         )
@@ -363,6 +366,7 @@ def test_f3_session_completeness_all_scenarios() -> None:
         calendar=ExchangeCalendar(known_trading_dates=frozenset({mon})),
         expected_from_date=mon,
         expected_to_date=mon,
+        session_complete_as_of_utc=datetime(2026, 7, 6, 10, 0, tzinfo=UTC),  # 15:30 IST
     )
 
     # 1. Complete session (75 bars).
@@ -419,6 +423,7 @@ def test_f3_session_completeness_all_scenarios() -> None:
         calendar=ExchangeCalendar(known_trading_dates=frozenset({mon, tue, wed})),
         expected_from_date=mon,
         expected_to_date=wed,
+        assume_historical_complete=True,
         quarantined_slots_by_date={tue: ("2026-07-07T09:15:00+05:30",)},
     )
     mw = compute_feature_batch([*mon_bars, *_full_session(wed)], session_context=mw_ctx)
@@ -570,3 +575,353 @@ def test_f11_huge_numeric_overflow_leaves_engine_state_uncorrupted() -> None:
     r2 = engine.step(bars[2])
     assert (base_records[0], r1, r2) == base_records
     assert engine.build_summary() == base_summary
+
+
+# ---------------------------------------------------------------------------
+# Second-pass adversarial remediation tests (R1-R7)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.unit
+def test_r1_weekend_rejected_even_if_present_in_known_trading_dates() -> None:
+    sun = date(2026, 7, 5)
+    mon = date(2026, 7, 6)
+    sun_bar = _candle(datetime(2026, 7, 5, 10, 0, tzinfo=IST))
+
+    # 1. Sunday absent from known_trading_dates -> reject.
+    ctx_absent = SessionContext(calendar=ExchangeCalendar(known_trading_dates=frozenset({mon})))
+    with pytest.raises(FeatureInputError, match="weekend"):
+        compute_features((sun_bar,), session_context=ctx_absent)
+
+    # 2. Sunday present in known_trading_dates WITHOUT explicit special schedule -> reject.
+    ctx_listed_only = SessionContext(
+        calendar=ExchangeCalendar(known_trading_dates=frozenset({sun, mon}))
+    )
+    with pytest.raises(FeatureInputError, match="weekend"):
+        compute_features((sun_bar,), session_context=ctx_listed_only)
+
+    # 3. Sunday WITH explicit ExchangeCalendar.special_sessions -> accept only inside window.
+    ctx_special = SessionContext(
+        calendar=ExchangeCalendar(
+            known_trading_dates=frozenset({sun, mon}),
+            special_sessions={sun: (time(18, 15), time(19, 10))},
+        )
+    )
+    ok_bar = _candle(
+        datetime(2026, 7, 5, 18, 15, tzinfo=IST),
+        session_schedule_id="special_session_override_v2",
+    )
+    assert len(compute_features((ok_bar,), session_context=ctx_special)) == 1
+    out_bar = _candle(
+        datetime(2026, 7, 5, 19, 15, tzinfo=IST),
+        session_schedule_id="special_session_override_v2",
+    )
+    with pytest.raises(FeatureInputError, match="outside continuous window"):
+        compute_features((out_bar,), session_context=ctx_special)
+
+    # 4. Weekday ordinary session -> pass.
+    mon_bar = _candle(datetime(2026, 7, 6, 9, 15, tzinfo=IST))
+    assert len(compute_features((mon_bar,), session_context=ctx_absent)) == 1
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("day", "bar_time", "schedule_id", "hist_status", "cas_status", "should_pass"),
+    [
+        # Legacy CAS window: 2026-08-03..2026-12-06
+        (
+            date(2026, 12, 1),
+            time(15, 10),
+            "nse_eq_cas_2026_08_03_to_2026_12_06_v2",
+            "CONFIRMED_ELIGIBLE",
+            "eligible",
+            True,
+        ),
+        (
+            date(2026, 12, 1),
+            time(15, 25),
+            "nse_eq_non_cas_v2",
+            "CONFIRMED_NOT_ELIGIBLE",
+            "not_eligible",
+            True,
+        ),
+        (
+            date(2026, 12, 1),
+            time(15, 25),
+            "nse_eq_non_cas_v2",
+            "NOT_ASSESSED",
+            "missing",
+            False,
+        ),
+        (
+            date(2026, 12, 1),
+            time(15, 10),
+            "nse_eq_cas_2026_08_03_to_2026_12_06_v2",
+            "NOT_ASSESSED",
+            "eligible",
+            False,
+        ),
+        (
+            date(2026, 12, 1),
+            time(15, 10),
+            "nse_eq_unconfirmed_cas_2026_08_03_to_2026_12_06_v2",
+            "NOT_ASSESSED",
+            "eligible",
+            True,
+        ),
+        (
+            date(2026, 12, 1),
+            time(15, 10),
+            "nse_eq_cas_2026_08_03_to_2026_12_06_v2",
+            "CONFIRMED_ELIGIBLE",
+            "missing",
+            False,
+        ),
+        (
+            date(2026, 12, 1),
+            time(15, 10),
+            "nse_eq_non_cas_v2",
+            "CONFIRMED_ELIGIBLE",
+            "eligible",
+            False,
+        ),
+        # Revised CAS window: >= 2026-12-07
+        (
+            date(2026, 12, 7),
+            time(15, 25),
+            "nse_eq_cas_from_2026_12_07_v2",
+            "CONFIRMED_ELIGIBLE",
+            "eligible",
+            True,
+        ),
+        (
+            date(2026, 12, 7),
+            time(15, 25),
+            "nse_eq_non_cas_v2",
+            "CONFIRMED_NOT_ELIGIBLE",
+            "not_eligible",
+            True,
+        ),
+        (
+            date(2026, 12, 7),
+            time(15, 25),
+            "nse_eq_cas_from_2026_12_07_v2",
+            "NOT_ASSESSED",
+            "eligible",
+            False,
+        ),
+        (
+            date(2026, 12, 7),
+            time(15, 25),
+            "nse_eq_non_cas_v2",
+            "NOT_ASSESSED",
+            "not_eligible",
+            False,
+        ),
+        (
+            date(2026, 12, 7),
+            time(15, 25),
+            "nse_eq_unconfirmed_cas_from_2026_12_07_v2",
+            "NOT_ASSESSED",
+            "eligible",
+            True,
+        ),
+        # Pre-CAS (< 2026-08-03) mismatch
+        (
+            date(2026, 7, 1),
+            time(9, 15),
+            "nse_eq_pre_cas_v2",
+            "CONFIRMED_ELIGIBLE",
+            "eligible",
+            False,
+        ),
+    ],
+)
+def test_r2_cas_schedule_and_eligibility_reconciliation(
+    day: date,
+    bar_time: time,
+    schedule_id: str,
+    hist_status: str,
+    cas_status: str,
+    should_pass: bool,
+) -> None:
+    candle = replace(
+        _candle(datetime.combine(day, bar_time, tzinfo=IST), session_schedule_id=schedule_id),
+        historical_cas_eligibility_status=hist_status,
+        cas_eligible_status=cas_status,
+    )
+    if should_pass:
+        assert len(compute_features((candle,))) == 1
+    else:
+        with pytest.raises(FeatureInputError):
+            compute_features((candle,))
+
+
+@pytest.mark.unit
+def test_r3_missing_completion_boundary_does_not_assume_closing_gaps() -> None:
+    mon = date(2026, 7, 6)
+    mon_bars = _full_session(mon)
+
+    # Partial session (09:15..09:40) with authoritative calendar but NO completion boundary.
+    unspecified_ctx = SessionContext(
+        calendar=ExchangeCalendar(known_trading_dates=frozenset({mon})),
+        expected_from_date=mon,
+        expected_to_date=mon,
+    )
+    res = compute_feature_batch(mon_bars[:6], session_context=unspecified_ctx)
+    comp = res.summary.session_completeness
+    assert comp.completeness_boundary_mode == "UNSPECIFIED"
+    assert comp.status == "NOT_ASSESSED"
+    assert comp.sessions[0].status == "NOT_ASSESSED"
+    assert comp.sessions[0].missing_closing_slots == ()
+    assert comp.sessions[0].future_pending_slots == ()
+    assert COMPLETENESS_BOUNDARY_WARNING in res.summary.warnings
+    assert SESSION_VWAP_PROXY_PARTIAL_WARNING not in res.summary.warnings
+
+    # Same partial session WITH explicit completion boundary at end of day -> INCOMPLETE.
+    closed_ctx = SessionContext(
+        calendar=ExchangeCalendar(known_trading_dates=frozenset({mon})),
+        expected_from_date=mon,
+        expected_to_date=mon,
+        session_complete_as_of_utc=datetime(2026, 7, 6, 10, 0, tzinfo=UTC),
+    )
+    closed = compute_feature_batch(mon_bars[:6], session_context=closed_ctx)
+    assert closed.summary.session_completeness.completeness_boundary_mode == "AS_OF_UTC"
+    assert closed.summary.session_completeness.status == "INCOMPLETE"
+    assert len(closed.summary.session_completeness.sessions[0].missing_closing_slots) == 69
+
+    # Reject specifying both session_complete_as_of_utc and assume_historical_complete=True.
+    with pytest.raises(ValueError, match="not both"):
+        SessionContext(
+            session_complete_as_of_utc=datetime(2026, 7, 6, 10, 0, tzinfo=UTC),
+            assume_historical_complete=True,
+        )
+
+
+@pytest.mark.unit
+def test_r4_all_version_stamps_and_sha256_formats_are_enforced() -> None:
+    batch = compute_feature_batch(_full_session(date(2026, 7, 1))[:3])
+    rec = batch.records[0]
+    summary = batch.summary
+    assert rec.config_hash_version == CONFIG_HASH_VERSION
+    assert summary.config_hash_version == CONFIG_HASH_VERSION
+    assert rec.to_dict()["config_hash_version"] == CONFIG_HASH_VERSION
+    assert summary.to_dict()["config_hash_version"] == CONFIG_HASH_VERSION
+
+    # Direct replace() forgery on FeatureRecord fails for every controlled version/hash.
+    for field_name in (
+        "feature_engine_version",
+        "feature_schema_version",
+        "burn_in_policy_version",
+        "series_digest_version",
+        "config_hash_version",
+        "config_hash",
+        "series_input_digest",
+        "source_raw_sha256",
+    ):
+        with pytest.raises(ValueError, match=field_name):
+            replace(rec, **{field_name: "spoofed"})  # type: ignore[arg-type]
+
+    # Direct construction forgery on FeatureRecord also fails.
+    rec_kwargs = {k: getattr(rec, k) for k in rec.__dataclass_fields__}
+    rec_kwargs["burn_in_policy_version"] = "9.9"
+    with pytest.raises(ValueError, match="burn_in_policy_version"):
+        FeatureRecord(**rec_kwargs)
+
+    # Forged version, mismatched hash, or mismatched burn_in_min_bars on FeatureBatchSummary fails.
+    for field_name, bad_value in (
+        ("feature_engine_version", "spoofed"),
+        ("feature_schema_version", "spoofed"),
+        ("burn_in_policy_version", "spoofed"),
+        ("series_digest_version", "spoofed"),
+        ("config_hash_version", "spoofed"),
+        ("config_hash", "0" * 64),
+        ("burn_in_min_bars", 999),
+    ):
+        with pytest.raises(ValueError):
+            replace(summary, **{field_name: bad_value})  # type: ignore[arg-type]
+
+    sum_kwargs = {k: getattr(summary, k) for k in summary.__dataclass_fields__}
+    sum_kwargs["series_digest_version"] = "9.9"
+    with pytest.raises(ValueError, match="series_digest_version"):
+        FeatureBatchSummary(**sum_kwargs)
+
+
+@pytest.mark.unit
+def test_r5_failure_during_tracking_staging_preserves_committed_state(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    bars = _full_session(date(2026, 7, 1))[:5]
+    baseline = FeatureEngine()
+    base_records = tuple(baseline.step(b) for b in bars)
+    base_summary = baseline.build_summary()
+
+    engine = FeatureEngine()
+    r0 = engine.step(bars[0])
+    r1 = engine.step(bars[1])
+
+    def _stage_boom(*_args: object, **_kwargs: object) -> object:
+        raise MemoryError("simulated container staging failure")
+
+    monkeypatch.setattr(engine, "_stage_tracking_state", _stage_boom)
+    with pytest.raises(MemoryError, match="simulated container staging failure"):
+        engine.step(bars[2])
+
+    monkeypatch.undo()
+
+    # Exact retry of bars[2]..bars[4] matches baseline identically with zero corruption.
+    rest = [engine.step(b) for b in bars[2:]]
+    assert (r0, r1, *rest) == base_records
+    assert engine.build_summary() == base_summary
+
+
+@pytest.mark.unit
+def test_r6_opening_gap_flag_persists_across_subsequent_bars_of_session() -> None:
+    day1 = _full_session(date(2026, 7, 1))
+    day2 = _full_session(date(2026, 7, 2))
+    # Skip first 3 bars of day 1 (09:15, 09:20, 09:25); day 2 opens cleanly at 09:15.
+    recs = compute_features([*day1[3:7], *day2[:2]])
+
+    # First observed bar AND subsequent 3 bars on day 1 keep vwap_session_opening_gap=True.
+    for idx in range(4):
+        assert recs[idx].vwap_session_opening_gap is True
+        assert recs[idx].vwap_session_missing_slots_so_far == 3
+        assert recs[idx].vwap_session_completeness_so_far == "PARTIAL_SO_FAR"
+
+    # Next session with opening bar present resets cleanly to False.
+    assert recs[4].vwap_session_opening_gap is False
+    assert recs[4].vwap_session_missing_slots_so_far == 0
+    assert recs[4].vwap_session_completeness_so_far == "COMPLETE_SO_FAR"
+    assert recs[5].vwap_session_opening_gap is False
+
+
+@pytest.mark.unit
+def test_r7_series_input_digest_contract_excludes_non_arithmetic_and_raw_metadata() -> None:
+    base = _full_session(date(2026, 7, 1))[:4]
+    meta_varied = [
+        replace(
+            c,
+            source_raw_sha256="e" * 64,
+            source_record_index=i + 50,
+            ingested_at_utc="2027-03-01T00:00:00+00:00",
+            trading_symbol="RELIANCE-ALT",
+            quality_flags=("HIGH_INTRABAR_RANGE_OUTLIER",),
+            schema_version="2.0",
+        )
+        for i, c in enumerate(base)
+    ]
+
+    r_base = compute_features(base)
+    r_varied = compute_features(meta_varied)
+    assert [r.series_input_digest for r in r_base] == [r.series_input_digest for r in r_varied]
+    # Non-arithmetic metadata remains preserved verbatim on each FeatureRecord.
+    assert r_varied[0].input_quality_flags == ("HIGH_INTRABAR_RANGE_OUTLIER",)
+    assert r_varied[0].canonical_schema_version == "2.0"
+
+    # Changing numeric OHLCV input changes the digest from that bar onward.
+    ohlc_changed = list(base)
+    ohlc_changed[1] = replace(ohlc_changed[1], volume=ohlc_changed[1].volume + 1)
+    r_ohlc = compute_features(ohlc_changed)
+    assert r_ohlc[0].series_input_digest == r_base[0].series_input_digest
+    assert r_ohlc[1].series_input_digest != r_base[1].series_input_digest
+    assert r_ohlc[-1].series_input_digest != r_base[-1].series_input_digest

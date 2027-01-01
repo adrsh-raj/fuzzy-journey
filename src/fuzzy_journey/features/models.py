@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Literal
 
 from fuzzy_journey.features.config import (
+    BURN_IN_POLICY_VERSION,
+    CONFIG_HASH_VERSION,
     FEATURE_ENGINE_VERSION,
     FEATURE_SCHEMA_VERSION,
+    SERIES_DIGEST_VERSION,
     FeatureConfig,
 )
 
@@ -24,6 +28,7 @@ SESSION_VWAP_PROXY_WARNING = "SESSION_VWAP_PROXY_OHLCV_ONLY"
 SESSION_VWAP_PROXY_PARTIAL_WARNING = "SESSION_VWAP_PROXY_PARTIAL_SESSION"
 SERIES_BURN_IN_INCOMPLETE_WARNING = "SERIES_BURN_IN_INCOMPLETE"
 CALENDAR_NOT_ASSESSED_WARNING = "CALENDAR_VALIDATION_NOT_ASSESSED"
+COMPLETENESS_BOUNDARY_WARNING = "COMPLETENESS_BOUNDARY_NOT_SPECIFIED"
 MISSING_SESSION_WARNING = "MISSING_EXPECTED_TRADING_SESSION"
 
 EmaAlignment = Literal["UP", "DOWN", "MIXED"]
@@ -31,6 +36,15 @@ VolatilityRegime = Literal["LOW", "NORMAL", "HIGH"]
 BurnInStatus = Literal["BURNING_IN", "READY"]
 CalendarValidationStatus = Literal["VALIDATED", "NOT_ASSESSED"]
 VwapCompletenessSoFar = Literal["COMPLETE_SO_FAR", "PARTIAL_SO_FAR"]
+CompletenessBoundaryMode = Literal["AS_OF_UTC", "DECLARED_HISTORICAL_COMPLETE", "UNSPECIFIED"]
+
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+def _require_sha256_hex(value: object, name: str) -> str:
+    if not isinstance(value, str) or _SHA256_RE.fullmatch(value) is None:
+        raise ValueError(f"{name} must be a 64-character lowercase hex SHA-256 digest.")
+    return value
 
 
 class FeatureInputError(ValueError):
@@ -113,6 +127,7 @@ class SessionCompletenessReport:
 
     status: str
     calendar_validation_status: CalendarValidationStatus
+    completeness_boundary_mode: CompletenessBoundaryMode
     expected_from_date: str | None
     expected_to_date: str | None
     session_complete_as_of_utc: str | None
@@ -124,6 +139,7 @@ class SessionCompletenessReport:
         return {
             "status": self.status,
             "calendar_validation_status": self.calendar_validation_status,
+            "completeness_boundary_mode": self.completeness_boundary_mode,
             "expected_from_date": self.expected_from_date,
             "expected_to_date": self.expected_to_date,
             "session_complete_as_of_utc": self.session_complete_as_of_utc,
@@ -167,6 +183,7 @@ class FeatureRecord:
     # Controlled feature engine versioning & config hash (F4)
     feature_schema_version: str
     feature_engine_version: str
+    config_hash_version: str
     config_hash: str
 
     # Series lineage & burn-in provenance (F1)
@@ -226,6 +243,24 @@ class FeatureRecord:
                 f"feature_engine_version must match controlled constant "
                 f"{FEATURE_ENGINE_VERSION!r} (got {self.feature_engine_version!r})."
             )
+        if self.config_hash_version != CONFIG_HASH_VERSION:
+            raise ValueError(
+                f"config_hash_version must match controlled constant "
+                f"{CONFIG_HASH_VERSION!r} (got {self.config_hash_version!r})."
+            )
+        if self.burn_in_policy_version != BURN_IN_POLICY_VERSION:
+            raise ValueError(
+                f"burn_in_policy_version must match controlled constant "
+                f"{BURN_IN_POLICY_VERSION!r} (got {self.burn_in_policy_version!r})."
+            )
+        if self.series_digest_version != SERIES_DIGEST_VERSION:
+            raise ValueError(
+                f"series_digest_version must match controlled constant "
+                f"{SERIES_DIGEST_VERSION!r} (got {self.series_digest_version!r})."
+            )
+        _require_sha256_hex(self.config_hash, "config_hash")
+        _require_sha256_hex(self.series_input_digest, "series_input_digest")
+        _require_sha256_hex(self.source_raw_sha256, "source_raw_sha256")
         object.__setattr__(
             self,
             "ema_by_period",
@@ -269,6 +304,7 @@ class FeatureRecord:
             "corporate_action_adjustment_status": self.corporate_action_adjustment_status,
             "feature_schema_version": self.feature_schema_version,
             "feature_engine_version": self.feature_engine_version,
+            "config_hash_version": self.config_hash_version,
             "config_hash": self.config_hash,
             "series_id": self.series_id,
             "series_start_utc": self.series_start_utc,
@@ -316,6 +352,7 @@ class FeatureBatchSummary:
     normalization_version: str | None
     feature_schema_version: str
     feature_engine_version: str
+    config_hash_version: str
     config_hash: str
     burn_in_policy_version: str
     burn_in_min_bars: int
@@ -324,6 +361,47 @@ class FeatureBatchSummary:
     session_completeness: SessionCompletenessReport
     config: FeatureConfig
     warnings: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.config, FeatureConfig):
+            raise TypeError(f"config must be FeatureConfig (got {type(self.config).__name__}).")
+        if self.feature_schema_version != FEATURE_SCHEMA_VERSION:
+            raise ValueError(
+                f"feature_schema_version must match controlled constant "
+                f"{FEATURE_SCHEMA_VERSION!r} (got {self.feature_schema_version!r})."
+            )
+        if self.feature_engine_version != FEATURE_ENGINE_VERSION:
+            raise ValueError(
+                f"feature_engine_version must match controlled constant "
+                f"{FEATURE_ENGINE_VERSION!r} (got {self.feature_engine_version!r})."
+            )
+        if self.config_hash_version != CONFIG_HASH_VERSION:
+            raise ValueError(
+                f"config_hash_version must match controlled constant "
+                f"{CONFIG_HASH_VERSION!r} (got {self.config_hash_version!r})."
+            )
+        if self.burn_in_policy_version != BURN_IN_POLICY_VERSION:
+            raise ValueError(
+                f"burn_in_policy_version must match controlled constant "
+                f"{BURN_IN_POLICY_VERSION!r} (got {self.burn_in_policy_version!r})."
+            )
+        if self.series_digest_version != SERIES_DIGEST_VERSION:
+            raise ValueError(
+                f"series_digest_version must match controlled constant "
+                f"{SERIES_DIGEST_VERSION!r} (got {self.series_digest_version!r})."
+            )
+        _require_sha256_hex(self.config_hash, "config_hash")
+        if self.config_hash != self.config.config_hash:
+            raise ValueError(
+                f"config_hash {self.config_hash!r} does not match config.config_hash "
+                f"{self.config.config_hash!r}."
+            )
+        if self.burn_in_min_bars != self.config.effective_min_burn_in_bars:
+            raise ValueError(
+                f"burn_in_min_bars ({self.burn_in_min_bars}) does not match "
+                f"config.effective_min_burn_in_bars ({self.config.effective_min_burn_in_bars})."
+            )
+        object.__setattr__(self, "warnings", tuple(self.warnings))
 
     def to_dict(self) -> dict[str, object]:
         """Serialize to a deterministic JSON-compatible dictionary."""
@@ -337,6 +415,7 @@ class FeatureBatchSummary:
             "normalization_version": self.normalization_version,
             "feature_schema_version": self.feature_schema_version,
             "feature_engine_version": self.feature_engine_version,
+            "config_hash_version": self.config_hash_version,
             "config_hash": self.config_hash,
             "burn_in_policy_version": self.burn_in_policy_version,
             "burn_in_min_bars": self.burn_in_min_bars,

@@ -31,6 +31,7 @@ from fuzzy_journey.data.validation.schedules import (
 )
 from fuzzy_journey.features.models import (
     CalendarValidationStatus,
+    CompletenessBoundaryMode,
     FeatureInputError,
     SessionCompleteness,
     SessionCompletenessReport,
@@ -69,6 +70,19 @@ _BUILTIN_REGULAR_SCHEDULES: Mapping[str, SessionSchedule] = MappingProxyType(
     }
 )
 
+# Semantic reconciliation between Phase 2 built-in schedule IDs and required
+# date-specific historical_cas_eligibility_status evidence (R2).
+_EXPECTED_ELIGIBILITY_BY_SCHEDULE_ID: Mapping[str, str] = MappingProxyType(
+    {
+        NSE_EQ_PRE_CAS_V2.schedule_id: "NOT_APPLICABLE",
+        NSE_EQ_NON_CAS_V1.schedule_id: "CONFIRMED_NOT_ELIGIBLE",
+        NSE_EQ_CAS_PRE_2026_12_07_V1.schedule_id: "CONFIRMED_ELIGIBLE",
+        NSE_EQ_CAS_FROM_2026_12_07_V1.schedule_id: "CONFIRMED_ELIGIBLE",
+        NSE_EQ_UNCONFIRMED_CAS_LEGACY_V2.schedule_id: "NOT_ASSESSED",
+        NSE_EQ_UNCONFIRMED_CAS_REVISED_V2.schedule_id: "NOT_ASSESSED",
+    }
+)
+
 
 def _freeze_calendar(calendar: ExchangeCalendar | None) -> ExchangeCalendar | None:
     if calendar is None:
@@ -104,6 +118,7 @@ class SessionContext:
     expected_from_date: date | None = None
     expected_to_date: date | None = None
     session_complete_as_of_utc: datetime | None = None
+    assume_historical_complete: bool = False
     cas_eligible: bool | None = None
     cas_eligible_as_of_date: date | None = None
     historical_cas_eligibility_confirmed: bool = False
@@ -132,6 +147,14 @@ class SessionContext:
             as_of = self.session_complete_as_of_utc
             if as_of.tzinfo is None or as_of.utcoffset() != timedelta(0):
                 raise ValueError("session_complete_as_of_utc must be timezone-aware UTC (+00:00).")
+
+        if not isinstance(self.assume_historical_complete, bool):
+            raise TypeError("assume_historical_complete must be a bool.")
+        if self.assume_historical_complete and self.session_complete_as_of_utc is not None:
+            raise ValueError(
+                "Specify either session_complete_as_of_utc or assume_historical_complete=True, "
+                "not both."
+            )
 
         if self.cas_eligible is not None and not isinstance(self.cas_eligible, bool):
             raise TypeError(
@@ -181,15 +204,21 @@ def _is_expected_trading_day(day: date, session_context: SessionContext) -> bool
     cal = session_context.calendar
     if cal is not None and day in cal.special_sessions:
         return True
+    # Weekends require an explicit special-session schedule even if listed in known_trading_dates.
+    if day.weekday() >= 5:
+        return False
     if cal is not None and cal.known_trading_dates is not None:
         return day in cal.known_trading_dates and day not in cal.holidays
     holidays = cal.holidays if cal is not None else frozenset()
-    return day.weekday() < 5 and day not in holidays
+    return day not in holidays
 
 
-def _resolve_expected_schedule(day: date, session_context: SessionContext) -> SessionSchedule:
+def _resolve_expected_schedule_and_status(
+    day: date,
+    session_context: SessionContext,
+) -> tuple[SessionSchedule, str | None]:
     if day in session_context.special_schedules:
-        return session_context.special_schedules[day]
+        return session_context.special_schedules[day], None
     cal = session_context.calendar
     special_bounds = cal.special_sessions.get(day) if cal is not None else None
     resolved = resolve_session_schedule(
@@ -199,7 +228,7 @@ def _resolve_expected_schedule(day: date, session_context: SessionContext) -> Se
         historical_cas_eligibility_confirmed=session_context.historical_cas_eligibility_confirmed,
         special_session_bounds=special_bounds,
     )
-    return resolved.schedule
+    return resolved.schedule, resolved.eligibility_status
 
 
 def validate_grid_and_session(
@@ -305,6 +334,14 @@ def validate_grid_and_session(
             f"{builtin.effective_to.isoformat()} of schedule {builtin.schedule_id!r}."
         )
 
+    # R1: Weekends always require an explicit special_schedules or special_sessions entry,
+    # even when listed inside ExchangeCalendar.known_trading_dates.
+    if bar_date.weekday() >= 5:
+        raise FeatureInputError(
+            f"Record {index}: weekend date {bar_date.isoformat()} is not permitted without "
+            "an explicit special-session schedule in SessionContext."
+        )
+
     cal = ctx.calendar if ctx is not None else None
     if cal is not None:
         if bar_date in cal.holidays:
@@ -315,15 +352,24 @@ def validate_grid_and_session(
             raise FeatureInputError(
                 f"Record {index}: date {bar_date.isoformat()} is not in known_trading_dates."
             )
-        if cal.known_trading_dates is None and bar_date.weekday() >= 5:
-            raise FeatureInputError(
-                f"Record {index}: weekend date {bar_date.isoformat()} is not permitted without "
-                "an explicit special-session schedule in SessionContext."
-            )
-    elif bar_date.weekday() >= 5:
+
+    # R2: Reconcile built-in schedule ID with date-specific historical CAS eligibility evidence.
+    expected_elig = _EXPECTED_ELIGIBILITY_BY_SCHEDULE_ID[builtin.schedule_id]
+    if candle.historical_cas_eligibility_status != expected_elig:
         raise FeatureInputError(
-            f"Record {index}: weekend date {bar_date.isoformat()} is not permitted without "
-            "an explicit special-session schedule in SessionContext."
+            f"Record {index}: schedule {builtin.schedule_id!r} requires "
+            f"historical_cas_eligibility_status={expected_elig!r} "
+            f"(got {candle.historical_cas_eligibility_status!r})."
+        )
+    if expected_elig == "CONFIRMED_ELIGIBLE" and candle.cas_eligible_status != "eligible":
+        raise FeatureInputError(
+            f"Record {index}: confirmed CAS schedule {builtin.schedule_id!r} requires "
+            f"cas_eligible_status='eligible' (got {candle.cas_eligible_status!r})."
+        )
+    if expected_elig == "CONFIRMED_NOT_ELIGIBLE" and candle.cas_eligible_status != "not_eligible":
+        raise FeatureInputError(
+            f"Record {index}: confirmed non-CAS schedule {builtin.schedule_id!r} requires "
+            f"cas_eligible_status='not_eligible' (got {candle.cas_eligible_status!r})."
         )
 
     if ctx is not None and (
@@ -331,11 +377,20 @@ def validate_grid_and_session(
         or ctx.cas_eligible_as_of_date is not None
         or ctx.historical_cas_eligibility_confirmed
     ):
-        expected = _resolve_expected_schedule(bar_date, ctx)
+        expected, expected_ctx_elig = _resolve_expected_schedule_and_status(bar_date, ctx)
         if candle.session_schedule_id != expected.schedule_id:
             raise FeatureInputError(
                 f"Record {index}: session_schedule_id {candle.session_schedule_id!r} conflicts "
                 f"with expected schedule {expected.schedule_id!r} for {bar_date.isoformat()}."
+            )
+        if (
+            expected_ctx_elig is not None
+            and candle.historical_cas_eligibility_status != expected_ctx_elig
+        ):
+            raise FeatureInputError(
+                f"Record {index}: historical_cas_eligibility_status "
+                f"{candle.historical_cas_eligibility_status!r} conflicts with expected "
+                f"{expected_ctx_elig!r} for {bar_date.isoformat()}."
             )
 
     if classify_bar_time(bar_time, builtin) != SESSION_CLASS_CONTINUOUS:
@@ -371,34 +426,52 @@ def assess_vwap_completeness_so_far(
 ) -> tuple[bool, int, Literal["COMPLETE_SO_FAR", "PARTIAL_SO_FAR"]]:
     """Causally check missing expected continuous slots strictly before ``bar_start_ist``.
 
+    ``vwap_session_opening_gap`` is a **persistent session-level causal condition**:
+    once any expected opening slot before the session's first observed bar is missing,
+    it remains ``True`` on the first observed bar and every subsequent bar in that
+    session (because the session's ``session_vwap_proxy`` lacks its opening anchor).
+    It resets to ``False`` on the next session whose opening bar is present.
     Never inspects future slots after ``bar_start_ist``, preserving zero look-ahead.
-    Returns ``(opening_gap, missing_slots_before_current, status_so_far)``.
     """
     expected = expected_continuous_slots(trading_date, schedule, tz)
     prior_expected = [slot for slot in expected if slot < bar_start_ist]
     missing_prior = [slot for slot in prior_expected if slot not in observed_prior_ist]
-    opening_gap = bool(prior_expected) and len(observed_prior_ist) == 0
+    first_observed = min(observed_prior_ist) if observed_prior_ist else bar_start_ist
+    opening_gap = any(slot < first_observed for slot in expected)
     status: Literal["COMPLETE_SO_FAR", "PARTIAL_SO_FAR"] = (
         "PARTIAL_SO_FAR" if missing_prior else "COMPLETE_SO_FAR"
     )
     return opening_gap, len(missing_prior), status
 
 
+def _completeness_boundary_mode(ctx: SessionContext) -> CompletenessBoundaryMode:
+    if ctx.session_complete_as_of_utc is not None:
+        return "AS_OF_UTC"
+    if ctx.assume_historical_complete:
+        return "DECLARED_HISTORICAL_COMPLETE"
+    return "UNSPECIFIED"
+
+
 def _split_elapsed_and_future(
     slots: tuple[datetime, ...],
+    *,
     complete_as_of_utc: datetime | None,
+    assume_historical_complete: bool,
 ) -> tuple[tuple[datetime, ...], tuple[datetime, ...]]:
-    if complete_as_of_utc is None:
+    if complete_as_of_utc is not None:
+        elapsed: list[datetime] = []
+        future: list[datetime] = []
+        for slot in slots:
+            slot_end_utc = slot.astimezone(UTC) + _BAR_DURATION
+            if slot_end_utc <= complete_as_of_utc:
+                elapsed.append(slot)
+            else:
+                future.append(slot)
+        return tuple(elapsed), tuple(future)
+    if assume_historical_complete:
         return slots, ()
-    elapsed: list[datetime] = []
-    future: list[datetime] = []
-    for slot in slots:
-        slot_end_utc = slot.astimezone(UTC) + _BAR_DURATION
-        if slot_end_utc <= complete_as_of_utc:
-            elapsed.append(slot)
-        else:
-            future.append(slot)
-    return tuple(elapsed), tuple(future)
+    # Unspecified boundary: never assume closing slots have elapsed.
+    return (), ()
 
 
 def _date_span(start: date, end: date) -> list[date]:
@@ -416,11 +489,23 @@ def build_completeness_report(
     session_context: SessionContext | None,
     tz: ZoneInfo,
 ) -> SessionCompletenessReport:
-    """Build an auditable expected-slot completeness report without fabricating bars."""
+    """Build an auditable expected-slot completeness report without fabricating bars.
+
+    Boundary semantics (R3):
+    - ``AS_OF_UTC`` (``session_complete_as_of_utc`` provided): slots with
+      ``bar_end_utc <= as_of`` are elapsed; later slots are ``future_pending_slots``.
+    - ``DECLARED_HISTORICAL_COMPLETE`` (``assume_historical_complete=True``): all
+      expected slots are treated as elapsed historical obligations.
+    - ``UNSPECIFIED`` (neither supplied): closing-slot and missing-session completeness
+      are **not** assumed; only opening/interior gaps inside observed ``[min, max]`` are
+      surfaced and session/batch status remain ``NOT_ASSESSED``.
+    """
     ctx = session_context if session_context is not None else SessionContext()
     authoritative = ctx.is_calendar_authoritative
     cal_status: CalendarValidationStatus = ctx.calendar_validation_status
     complete_as_of = ctx.session_complete_as_of_utc
+    boundary_mode = _completeness_boundary_mode(ctx)
+    boundary_known = boundary_mode != "UNSPECIFIED"
 
     observed_dates = sorted(observed_by_date)
     eval_dates: list[date] = []
@@ -446,16 +531,20 @@ def build_completeness_report(
     for day in eval_dates:
         schedule = schedules_by_date.get(day)
         if schedule is None:
-            schedule = _resolve_expected_schedule(day, ctx)
+            schedule, _ = _resolve_expected_schedule_and_status(day, ctx)
         expected = expected_continuous_slots(day, schedule, tz)
-        elapsed, future = _split_elapsed_and_future(expected, complete_as_of)
+        elapsed, future = _split_elapsed_and_future(
+            expected,
+            complete_as_of_utc=complete_as_of,
+            assume_historical_complete=ctx.assume_historical_complete,
+        )
         observed = observed_by_date.get(day, frozenset())
         quarantined = ctx.quarantined_slots_by_date.get(day, ())
 
         if not observed:
-            if not elapsed and future:
+            if boundary_mode == "AS_OF_UTC" and not elapsed and future:
                 status: SessionStatus = "IN_PROGRESS"
-            elif authoritative:
+            elif authoritative and boundary_known:
                 status = "MISSING_SESSION"
                 missing_trading_dates.append(day.isoformat())
             else:
@@ -479,14 +568,23 @@ def build_completeness_report(
 
         first_obs = min(observed)
         last_obs = max(observed)
-        opening = tuple(s.isoformat() for s in elapsed if s < first_obs and s not in observed)
-        interior = tuple(
-            s.isoformat() for s in elapsed if first_obs < s < last_obs and s not in observed
-        )
-        closing = tuple(s.isoformat() for s in elapsed if s > last_obs and s not in observed)
+        if boundary_known:
+            opening = tuple(s.isoformat() for s in elapsed if s < first_obs and s not in observed)
+            interior = tuple(
+                s.isoformat() for s in elapsed if first_obs < s < last_obs and s not in observed
+            )
+            closing = tuple(s.isoformat() for s in elapsed if s > last_obs and s not in observed)
+        else:
+            # Without a completion boundary, report opening/interior gaps already spanned
+            # by observations without assuming unelapsed closing bars are missing.
+            opening = tuple(s.isoformat() for s in expected if s < first_obs and s not in observed)
+            interior = tuple(
+                s.isoformat() for s in expected if first_obs < s < last_obs and s not in observed
+            )
+            closing = ()
         has_missing = bool(opening or interior or closing)
 
-        if not authoritative:
+        if not authoritative or not boundary_known:
             status = "NOT_ASSESSED"
         elif future:
             status = "IN_PROGRESS_INCOMPLETE" if has_missing else "IN_PROGRESS"
@@ -511,7 +609,7 @@ def build_completeness_report(
             )
         )
 
-    if not authoritative:
+    if not authoritative or not boundary_known:
         batch_status: BatchCompletenessStatus = "NOT_ASSESSED"
     elif any(s.status == "MISSING_SESSION" for s in sessions):
         batch_status = "MISSING_SESSIONS"
@@ -527,6 +625,7 @@ def build_completeness_report(
     return SessionCompletenessReport(
         status=batch_status,
         calendar_validation_status=cal_status,
+        completeness_boundary_mode=boundary_mode,
         expected_from_date=(
             ctx.expected_from_date.isoformat() if ctx.expected_from_date is not None else None
         ),
