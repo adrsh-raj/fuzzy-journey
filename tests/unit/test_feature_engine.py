@@ -482,9 +482,9 @@ def test_engine_exposes_overnight_intraday_and_same_slot_features_without_leakag
     assert records[2].atr_intraday is not None
     assert records[2].atr is not None
     assert records[2].atr > records[2].atr_intraday
-    assert records[3].realized_volatility_intraday is None or (
-        records[3].realized_volatility_intraday is not None
-    )
+    # Both completed within-session returns are equal, so sample std dev is zero.
+    assert records[3].realized_volatility_intraday == pytest.approx(0.0)
+    assert records[3].volume_same_slot_median is None
     assert records[3].to_dict()["relative_volume_same_slot"] is None
 
 
