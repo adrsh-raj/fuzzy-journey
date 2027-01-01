@@ -117,6 +117,18 @@ CREATE TABLE IF NOT EXISTS canonical_observations (
 CREATE INDEX IF NOT EXISTS idx_observations_canonical
     ON canonical_observations (canonical_candle_id);
 
+CREATE TRIGGER IF NOT EXISTS canonical_observations_reject_update
+BEFORE UPDATE ON canonical_observations
+BEGIN
+    SELECT RAISE(ABORT, 'canonical_observations is append-only');
+END;
+
+CREATE TRIGGER IF NOT EXISTS canonical_observations_reject_delete
+BEFORE DELETE ON canonical_observations
+BEGIN
+    SELECT RAISE(ABORT, 'canonical_observations is append-only');
+END;
+
 CREATE INDEX IF NOT EXISTS idx_canonical_instrument_start
     ON canonical_candles (instrument_key, bar_start_utc);
 

@@ -237,10 +237,23 @@ def test_overlapping_refetch_keeps_source_provenance_without_false_conflict(tmp_
     with sqlite3.connect(db_path) as connection:
         assert connection.execute("SELECT COUNT(*) FROM canonical_candles").fetchone()[0] == 1
         assert connection.execute("SELECT COUNT(*) FROM canonical_observations").fetchone()[0] == 2
+        observation_id = connection.execute(
+            "SELECT id FROM canonical_observations ORDER BY id LIMIT 1"
+        ).fetchone()[0]
+        with pytest.raises(sqlite3.IntegrityError, match="append-only"):
+            connection.execute(
+                "UPDATE canonical_observations SET retrieved_at_utc = ? WHERE id = ?",
+                ("2027-01-02T00:00:00+00:00", observation_id),
+            )
+        with pytest.raises(sqlite3.IntegrityError, match="append-only"):
+            connection.execute(
+                "DELETE FROM canonical_observations WHERE id = ?",
+                (observation_id,),
+            )
 
 
 @pytest.mark.unit
-def test_pre_cas_legacy_cas_and_revised_cas_separation(tmp_path: Path) -> None:
+def test_pre_cas_legacy_cas_and_revised_cas_separation(tmp_path: Path) -> None
     # 1. Pre-CAS (2026-07-31): full 75 continuous bars even with later BOD flag.
     pre_rows = _ist_session_rows(date(2026, 7, 31))
     mp1, _, _ = _write_phase1_fixture(
