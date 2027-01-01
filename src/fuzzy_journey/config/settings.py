@@ -1,6 +1,7 @@
-"""Environment-backed configuration loading and validation for Phase 0.
+"""Environment-backed configuration loading and validation.
 
-No broker, market-data API, or database connections are opened by this module.
+Supports Phase 0 safety invariants and Phase 1 Upstox read-only configuration.
+No network requests, broker logins, or database connections are opened here.
 Secret values are wrapped in :class:`SecretValue` so they do not appear in
 ``repr()``, ``str()``, validation errors, or safe log summaries.
 """
@@ -15,11 +16,25 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 REDACTED = "<REDACTED>"
 
+OFFICIAL_UPSTOX_API_ORIGIN = "https://api.upstox.com"
+DEFAULT_UPSTOX_BASE_URL = OFFICIAL_UPSTOX_API_ORIGIN
+DEFAULT_UPSTOX_INSTRUMENTS_URL = (
+    "https://assets.upstox.com/market-quote/instruments/exchange/NSE.json.gz"
+)
+OFFICIAL_UPSTOX_INSTRUMENTS_URLS = frozenset(
+    {
+        DEFAULT_UPSTOX_INSTRUMENTS_URL,
+        "https://assets.upstox.com/market-quote/instruments/exchange/complete.json.gz",
+    }
+)
+
 _ENV_KEY_PATTERN = re.compile(r"^[A-Z][A-Z0-9_]*$")
+_CREDENTIAL_NAME_PATTERN = re.compile(r"(UPSTOX|FUZZY_JOURNEY|MARKET_DATA)", re.IGNORECASE)
 _VALID_LOG_LEVELS = frozenset({"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"})
 _VALID_BAR_INTERVALS = frozenset({"5m"})
 _TRUE_VALUES = frozenset({"1", "true", "yes"})
@@ -32,9 +47,20 @@ _VAR_LOG_LEVEL = "FUZZY_JOURNEY_LOG_LEVEL"
 _VAR_TIMEZONE = "FUZZY_JOURNEY_TIMEZONE"
 _VAR_BAR_INTERVAL = "FUZZY_JOURNEY_BAR_INTERVAL"
 _VAR_LIVE_TRADING = "FUZZY_JOURNEY_LIVE_TRADING_ENABLED"
+_VAR_UPSTOX_BASE_URL = "FUZZY_JOURNEY_UPSTOX_BASE_URL"
+_VAR_UPSTOX_INSTRUMENTS_URL = "FUZZY_JOURNEY_UPSTOX_INSTRUMENTS_URL"
 _VAR_MARKET_DATA_API_KEY = "FUZZY_JOURNEY_MARKET_DATA_API_KEY"
 _VAR_MARKET_DATA_API_SECRET = "FUZZY_JOURNEY_MARKET_DATA_API_SECRET"  # noqa: S105 - env var name
 _VAR_DATABASE_URL = "FUZZY_JOURNEY_DATABASE_URL"
+
+# Deterministic precedence order for read-only/historical Bearer tokens.
+# API key/secret variables are intentionally NOT listed and never treated as Bearer tokens.
+UPSTOX_TOKEN_ENV_VARS: tuple[str, ...] = (
+    "FUZZY_JOURNEY_UPSTOX_ACCESS_TOKEN",
+    "UPSTOX_ACCESS_TOKEN",
+    "FUZZY_JOURNEY_UPSTOX_ANALYTICS_TOKEN",
+    "UPSTOX_ANALYTICS_TOKEN",
+)
 
 
 class ConfigurationError(ValueError):
@@ -134,9 +160,97 @@ class SecretRedactingFilter(logging.Filter):
         return True
 
 
+def discover_credential_env_vars(
+    environ: Mapping[str, str] | None = None,
+) -> dict[str, bool]:
+    """Return matching env var names and non-empty presence flags only (never values)."""
+    source = os.environ if environ is None else environ
+    return {
+        name: bool(source.get(name, "").strip())
+        for name in sorted(source)
+        if _CREDENTIAL_NAME_PATTERN.search(name)
+    }
+
+
+def validate_upstox_base_url(raw: str) -> str:
+    """Pin authenticated Upstox API requests to the exact official origin.
+
+    Rejects HTTP, alternate hosts, userinfo, explicit/non-default ports,
+    unexpected paths, query strings, and fragments (including bare ``?``/``#``).
+    """
+    cleaned = raw.strip()
+    if "?" in cleaned or "#" in cleaned:
+        raise ValueError("Upstox base URL must not contain query strings or fragments.")
+    parsed = urlsplit(cleaned)
+    if parsed.scheme != "https":
+        raise ValueError("Upstox base URL must use https:// scheme.")
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError("Upstox base URL must not include user information.")
+    if parsed.port is not None:
+        raise ValueError("Upstox base URL must not specify an explicit port.")
+    if parsed.hostname != "api.upstox.com" or parsed.netloc != "api.upstox.com":
+        raise ValueError(f"Upstox base URL host must be pinned to {OFFICIAL_UPSTOX_API_ORIGIN}.")
+    if parsed.path not in {"", "/"}:
+        raise ValueError("Upstox base URL must not include a path.")
+    return OFFICIAL_UPSTOX_API_ORIGIN
+
+
+def validate_upstox_instruments_url(raw: str) -> str:
+    """Validate that the BOD instrument master URL is an official Upstox JSON.gz source."""
+    cleaned = raw.strip()
+    if "?" in cleaned or "#" in cleaned:
+        raise ValueError("Upstox instruments URL must not contain query strings or fragments.")
+    parsed = urlsplit(cleaned)
+    if parsed.scheme != "https":
+        raise ValueError("Upstox instruments URL must use https:// scheme.")
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError("Upstox instruments URL must not include user information.")
+    if parsed.port is not None:
+        raise ValueError("Upstox instruments URL must not specify an explicit port.")
+    if cleaned not in OFFICIAL_UPSTOX_INSTRUMENTS_URLS:
+        allowed = ", ".join(sorted(OFFICIAL_UPSTOX_INSTRUMENTS_URLS))
+        raise ValueError(f"Upstox instruments URL must be an official source: {allowed}.")
+    return cleaned
+
+
+def resolve_upstox_bearer_token(
+    values: Mapping[str, str],
+) -> tuple[SecretValue | None, str | None]:
+    """Resolve one Upstox Bearer token from supported access/analytics token aliases.
+
+    Precedence order:
+    1. ``FUZZY_JOURNEY_UPSTOX_ACCESS_TOKEN``
+    2. ``UPSTOX_ACCESS_TOKEN``
+    3. ``FUZZY_JOURNEY_UPSTOX_ANALYTICS_TOKEN``
+    4. ``UPSTOX_ANALYTICS_TOKEN``
+
+    If multiple aliases are set to *different* non-empty values, raises
+    :class:`ConfigurationError` naming only the conflicting variable names
+    (never values). API key/secret variables are never treated as Bearer tokens.
+    """
+    present: list[tuple[str, SecretValue]] = []
+    for var_name in UPSTOX_TOKEN_ENV_VARS:
+        token = _optional_secret(values, var_name)
+        if token is not None:
+            present.append((var_name, token))
+
+    if not present:
+        return None, None
+
+    first_name, first_token = present[0]
+    conflicting = [name for name, candidate in present[1:] if candidate != first_token]
+    if conflicting:
+        all_names = ", ".join(name for name, _ in present)
+        raise ConfigurationError(
+            f"Conflicting Upstox bearer token variables set ({all_names}). "
+            "Set only one token value across aliases."
+        )
+    return first_token, first_name
+
+
 @dataclass(frozen=True)
 class AppConfig:
-    """Validated Phase 0 application configuration."""
+    """Validated application configuration."""
 
     env: Environment
     data_dir: Path
@@ -145,6 +259,10 @@ class AppConfig:
     timezone: str
     bar_interval: str
     live_trading_enabled: bool
+    upstox_base_url: str = DEFAULT_UPSTOX_BASE_URL
+    upstox_instruments_url: str = DEFAULT_UPSTOX_INSTRUMENTS_URL
+    upstox_access_token: SecretValue | None = field(default=None, repr=False)
+    upstox_token_source: str | None = None
     market_data_api_key: SecretValue | None = field(default=None, repr=False)
     market_data_api_secret: SecretValue | None = field(default=None, repr=False)
     database_url: SecretValue | None = field(default=None, repr=False)
@@ -154,6 +272,7 @@ class AppConfig:
         return tuple(
             secret
             for secret in (
+                self.upstox_access_token,
                 self.market_data_api_key,
                 self.market_data_api_secret,
                 self.database_url,
@@ -161,7 +280,7 @@ class AppConfig:
             if secret is not None
         )
 
-    def safe_summary(self) -> dict[str, str | bool]:
+    def safe_summary(self) -> dict[str, str | bool | None]:
         """Return a redacted mapping safe for structured logging and diagnostics."""
         return {
             "env": self.env.value,
@@ -171,6 +290,10 @@ class AppConfig:
             "timezone": self.timezone,
             "bar_interval": self.bar_interval,
             "live_trading_enabled": self.live_trading_enabled,
+            "upstox_base_url": self.upstox_base_url,
+            "upstox_instruments_url": self.upstox_instruments_url,
+            "upstox_access_token_configured": self.upstox_access_token is not None,
+            "upstox_token_source": self.upstox_token_source,
             "market_data_api_key_configured": self.market_data_api_key is not None,
             "market_data_api_secret_configured": self.market_data_api_secret is not None,
             "database_url_configured": self.database_url is not None,
@@ -246,6 +369,9 @@ def load_config(
 
     Explicit values in ``environ`` (defaulting to ``os.environ``) take precedence
     over entries read from ``env_file``. ``os.environ`` is never mutated.
+    Supports Upstox access-token and read-only analytics-token Bearer aliases
+    with conflict detection. API key/secret variables are never treated as
+    Bearer tokens.
     """
     merged: dict[str, str] = {}
     if env_file is not None:
@@ -305,6 +431,29 @@ def load_config(
             f"{_VAR_LIVE_TRADING} must be false; live execution is prohibited in this release."
         )
 
+    upstox_base_url = DEFAULT_UPSTOX_BASE_URL
+    try:
+        upstox_base_url = validate_upstox_base_url(
+            merged.get(_VAR_UPSTOX_BASE_URL, DEFAULT_UPSTOX_BASE_URL)
+        )
+    except ValueError as exc:
+        errors.append(f"{_VAR_UPSTOX_BASE_URL}: {exc}")
+
+    upstox_instruments_url = DEFAULT_UPSTOX_INSTRUMENTS_URL
+    try:
+        upstox_instruments_url = validate_upstox_instruments_url(
+            merged.get(_VAR_UPSTOX_INSTRUMENTS_URL, DEFAULT_UPSTOX_INSTRUMENTS_URL)
+        )
+    except ValueError as exc:
+        errors.append(f"{_VAR_UPSTOX_INSTRUMENTS_URL}: {exc}")
+
+    upstox_access_token: SecretValue | None = None
+    upstox_token_source: str | None = None
+    try:
+        upstox_access_token, upstox_token_source = resolve_upstox_bearer_token(merged)
+    except ConfigurationError as exc:
+        errors.append(str(exc))
+
     if errors or env is None or data_dir is None or reports_dir is None or live_trading is None:
         details = "; ".join(errors)
         raise ConfigurationError(f"Invalid configuration: {details}")
@@ -317,6 +466,10 @@ def load_config(
         timezone=timezone,
         bar_interval=bar_interval,
         live_trading_enabled=live_trading,
+        upstox_base_url=upstox_base_url,
+        upstox_instruments_url=upstox_instruments_url,
+        upstox_access_token=upstox_access_token,
+        upstox_token_source=upstox_token_source,
         market_data_api_key=_optional_secret(merged, _VAR_MARKET_DATA_API_KEY),
         market_data_api_secret=_optional_secret(merged, _VAR_MARKET_DATA_API_SECRET),
         database_url=_optional_secret(merged, _VAR_DATABASE_URL),

@@ -2,15 +2,20 @@
 
 AI-assisted NSE cash-equity trading intelligence research platform.
 
-> **Status: Phase 0 — Repository Foundation Only.**  
-> No broker integration, market-data ingestion, trading signals, ML models, database server, or live order execution exists in this repository. `ARCHITECTURE.md` is the architecture authority, and **Phase 1 has not started**.
+> **Phase Status:**  
+> - **Phase 0 (Repository Foundation):** Completed and merged into `main` via PR #1 (`ed5d0d8`).  
+> - **Phase 1 (Data-Source and Instrument Foundation):** Authorized / In remediation review (Draft PR #3).  
+> - **Phases 2–8:** Not started (require separate owner authorization).  
+>
+> Research only. **No live order execution, trading signals, ML models, or database server exist in this repository.** [`ARCHITECTURE.md`](ARCHITECTURE.md) is the architecture authority.
 
-## Technology Stack (Phase 0)
+## Technology Stack (Phase 1)
 
 - **Python:** `3.11` (`requires-python = ">=3.11,<3.12"`, pinned in `.python-version`)
 - **Packaging & Lockfile:** `pyproject.toml` (`hatchling`) + `uv.lock`
-- **Runtime Dependencies:** None (standard library only in Phase 0)
-- **Testing:** `pytest`
+- **Runtime Dependencies:** `httpx` (pinned HTTPS client with timeouts/mock transport), `pyyaml` (watchlist config)
+- **Initial Provider:** Upstox API v3 (private research only; historical 5-minute OHLCV + public BOD NSE instrument JSON)
+- **Testing:** `pytest` (unit + mocked HTTP integration tests; no live credentials in CI)
 - **Linting & Formatting:** `ruff`
 - **Type Checking:** `mypy` (strict mode)
 - **CI:** GitHub Actions (`.github/workflows/ci.yml`)
@@ -21,57 +26,39 @@ AI-assisted NSE cash-equity trading intelligence research platform.
 # Install locked dependencies (including dev tools) with uv
 uv sync --frozen --extra dev
 
-# Optional: copy safe placeholders to a local .env (never commit .env)
-cp .env.example .env
+# Optional: copy safe placeholders to a local gitignored .env (auto-loaded by the CLI)
+cp .env.example .env && chmod 600 .env
 
-# Run quality checks
-uv run --no-sync ruff check src tests
-uv run --no-sync ruff format --check src tests
-uv run --no-sync mypy src tests
+# Run quality checks (no credentials or network required)
+uv run --no-sync ruff check src tests scripts
+uv run --no-sync ruff format --check src tests scripts
+uv run --no-sync mypy src tests scripts
 uv run --no-sync pytest
 ```
 
-See [docs/SETUP.md](docs/SETUP.md) for full Linux setup instructions (including a standard `python3.11 -m venv` + `pip` fallback) and [docs/LIMITATIONS.md](docs/LIMITATIONS.md) for current boundaries and `ARCHITECTURE.md` layout mapping.
+### Phase 1 Data Commands
 
-## Project Structure (Phase 0)
+```bash
+# 1. Public BOD NSE instrument master fetch + watchlist resolution (no token needed)
+uv run --no-sync python scripts/fetch_sample_history.py --instruments-only
 
-```text
-.
-├── ARCHITECTURE.md                  # Architecture authority and phase gates
-├── README.md
-├── pyproject.toml                   # Package metadata and tool configuration
-├── uv.lock                          # Locked dependency versions and hashes
-├── .python-version                  # Pinned Python 3.11
-├── .env.example                     # Placeholder-only environment template
-├── .gitignore
-├── .github/workflows/ci.yml         # Lint, format, mypy, pytest, import checks
-├── docs/
-│   ├── SETUP.md                     # Linux setup, installation, test execution
-│   └── LIMITATIONS.md               # Phase 0 boundaries and layout mapping
-├── src/fuzzy_journey/
-│   ├── __init__.py                  # Version and Phase 0 marker
-│   ├── py.typed                     # PEP 561 typing marker
-│   ├── config/                      # Safe env loading, validation, secret redaction
-│   ├── data/                        # Placeholder only (Phases 1–2)
-│   ├── features/                    # Placeholder only (Phase 3)
-│   ├── signals/                     # Placeholder only (Phase 4)
-│   ├── backtest/                    # Placeholder only (Phase 5)
-│   ├── evaluation/                  # Placeholder only (Phases 5–6)
-│   ├── human_review/                # Placeholder only (Phase 6)
-│   └── reporting/                   # Placeholder only (Phases 5–7)
-└── tests/
-    ├── unit/                        # Import and config unit tests
-    └── integration/                 # .env.example, subprocess import, logging tests
+# 2. Local-only authenticated 5m smoke test (auto-loads ./.env when present;
+#    OS env vars override .env; output defaults to FUZZY_JOURNEY_DATA_DIR)
+uv run --no-sync python scripts/fetch_sample_history.py \
+  --symbol RELIANCE --interval 5m --from-date 2026-12-01 --to-date 2026-12-10 --smoke-test
 ```
 
-## Configuration & Security
+See:
+- [docs/SETUP.md](docs/SETUP.md) — Linux setup, `.env` auto-loading, token export, smoke test
+- [docs/UPSTOX_INTEGRATION.md](docs/UPSTOX_INTEGRATION.md) — pinned Upstox V3 contract, Analytics Token, `Retry-After` policy
+- [docs/DATA_DICTIONARY.md](docs/DATA_DICTIONARY.md) — instrument, candle, manifest, and validation/coverage schemas
+- [docs/DATA_LICENSE_AND_PROVENANCE.md](docs/DATA_LICENSE_AND_PROVENANCE.md) — Upstox private-use-only constraint and redistribution ban
+- [docs/LIMITATIONS.md](docs/LIMITATIONS.md) — current boundaries and deferred Phase 2–8 scope
 
-- Configuration loads from environment variables and an optional `.env` file via `fuzzy_journey.config.load_config`.
-- Required variables: `FUZZY_JOURNEY_ENV` (`development`, `research`, `paper`, or `test`) and `FUZZY_JOURNEY_DATA_DIR`.
-- Safety lock: `FUZZY_JOURNEY_LIVE_TRADING_ENABLED` defaults to `false`; setting it to `true` raises `ConfigurationError`.
-- Optional secret fields (`FUZZY_JOURNEY_MARKET_DATA_API_KEY`, `FUZZY_JOURNEY_MARKET_DATA_API_SECRET`, `FUZZY_JOURNEY_DATABASE_URL`) are wrapped in `SecretValue`, never appear in `repr()`, `str()`, or `safe_summary()`, and are masked by `SecretRedactingFilter`.
-- Never commit `.env`, API credentials, tokens, or downloaded licensed market data.
+## Security & Data Policy
 
-## Current Scope
-
-Only **Phase 0 (repository foundation)** is authorized and implemented. Any Phase 1 work (market-data provider integration, instrument mapping, or data fetching) requires explicit owner authorization.
+- Upstox API origins are strictly pinned (`https://api.upstox.com`; official BOD JSON URLs only). Bearer tokens are never sent to arbitrary hosts or across redirects.
+- Both standard access tokens and read-only Analytics Tokens are supported (`FUZZY_JOURNEY_UPSTOX_ACCESS_TOKEN`, `UPSTOX_ACCESS_TOKEN`, `FUZZY_JOURNEY_UPSTOX_ANALYTICS_TOKEN`, `UPSTOX_ANALYTICS_TOKEN`) with conflict detection; API key/secret vars are never treated as Bearer tokens.
+- Per the [Upstox API Usage Policy](https://upstox.com/developer/api-documentation/api-usage-policy/), market data is strictly for the account holder's private research and local storage — **not** for websites, multi-user apps, public paper-trading platforms, or redistribution.
+- Local market data is stored strictly under gitignored `<data_dir>/raw/upstox/{instruments,historical}/` and `<data_dir>/manifests/`. Never commit `.env`, real tokens, or raw market data.
+- `FUZZY_JOURNEY_LIVE_TRADING_ENABLED=true` and `FUZZY_JOURNEY_ENV=live` are rejected at configuration load time.

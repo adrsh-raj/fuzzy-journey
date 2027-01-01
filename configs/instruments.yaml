@@ -1,0 +1,23 @@
+# Provisional NSE cash-equity starter research watchlist (Phase 1).
+# Not an investment recommendation. Every symbol must resolve uniquely against
+# the official Upstox BOD NSE instrument master JSON before historical fetch.
+# Do NOT hardcode ISINs or instrument_key values here.
+
+schema_version: "1.0"
+status: provisional_starter_watchlist
+exchange: NSE
+segment: NSE_EQ
+instrument_type: EQ
+default_interval: 5m
+
+symbols:
+  - RELIANCE
+  - HDFCBANK
+  - ICICIBANK
+  - INFY
+  - TCS
+  - SBIN
+  - BHARTIARTL
+  - LT
+  - AXISBANK
+  - KOTAKBANK

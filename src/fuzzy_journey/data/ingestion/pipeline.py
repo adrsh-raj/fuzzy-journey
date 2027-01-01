@@ -1,0 +1,330 @@
+"""Raw data persistence, SHA256 manifests, and controlled Phase 1 acquisition."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, replace
+from datetime import date
+from pathlib import Path
+
+from fuzzy_journey.data.models import (
+    InstrumentRecord,
+    ManifestRecord,
+    ProviderMetadata,
+)
+from fuzzy_journey.data.providers.base import MarketDataProvider
+from fuzzy_journey.data.validation.candles import (
+    ExchangeCalendar,
+    ValidationReport,
+    validate_candles,
+)
+
+MANIFEST_SCHEMA_VERSION = "1.0"
+_SAFE_SLUG_PATTERN = re.compile(r"[^A-Za-z0-9._-]+")
+
+
+def _safe_slug(value: str) -> str:
+    return _SAFE_SLUG_PATTERN.sub("_", value.strip()).strip("_") or "item"
+
+
+def compute_sha256(data: bytes) -> str:
+    """Compute lowercase hexadecimal SHA256 digest of ``data``."""
+    return hashlib.sha256(data).hexdigest()
+
+
+def save_raw_bytes(output_path: Path, raw_bytes: bytes) -> str:
+    """Atomically persist raw provider bytes and return their SHA256 digest."""
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = output_path.with_name(f".{output_path.name}.tmp")
+    tmp_path.write_bytes(raw_bytes)
+    os.replace(tmp_path, output_path)
+    return compute_sha256(raw_bytes)
+
+
+def write_json_artifact(output_path: Path, payload: Mapping[str, object]) -> None:
+    """Atomically persist a deterministic UTF-8 JSON artifact."""
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = output_path.with_name(f".{output_path.name}.tmp")
+    encoded = json.dumps(payload, indent=2, sort_keys=True) + "\n"
+    tmp_path.write_text(encoded, encoding="utf-8")
+    os.replace(tmp_path, output_path)
+
+
+def build_manifest(
+    *,
+    metadata: ProviderMetadata,
+    endpoint_identifier: str,
+    retrieved_at_utc: str,
+    record_count: int,
+    sha256: str,
+    raw_file_path: str,
+    provenance: str,
+    instrument_key: str | None = None,
+    symbol: str | None = None,
+    interval: str | None = None,
+    from_date: str | None = None,
+    to_date: str | None = None,
+    schema_version: str = MANIFEST_SCHEMA_VERSION,
+    session_classification_version: str | None = None,
+    session_schedule_ids: Sequence[str] = (),
+    session_schedule_sources: Sequence[str] = (),
+    cas_eligible_at_retrieval: bool | None = None,
+    cas_eligible_status: str | None = None,
+    cas_eligible_as_of_date: str | None = None,
+    historical_cas_eligibility_status: str | None = None,
+    source_commit_sha: str | None = None,
+) -> ManifestRecord:
+    """Construct a reproducible provenance manifest containing zero credentials."""
+    return ManifestRecord(
+        provider=metadata.provider,
+        api_version=metadata.api_version,
+        endpoint_identifier=endpoint_identifier,
+        instrument_key=instrument_key,
+        symbol=symbol,
+        interval=interval,
+        from_date=from_date,
+        to_date=to_date,
+        retrieved_at_utc=retrieved_at_utc,
+        exchange_timezone=metadata.exchange_timezone,
+        record_count=record_count,
+        sha256=sha256,
+        schema_version=schema_version,
+        corporate_action_adjustment_status=metadata.corporate_action_adjustment_status,
+        provenance=provenance,
+        raw_file_path=raw_file_path,
+        session_classification_version=session_classification_version,
+        session_schedule_ids=tuple(session_schedule_ids),
+        session_schedule_sources=tuple(session_schedule_sources),
+        cas_eligible_at_retrieval=cas_eligible_at_retrieval,
+        cas_eligible_status=cas_eligible_status,
+        cas_eligible_as_of_date=cas_eligible_as_of_date,
+        historical_cas_eligibility_status=historical_cas_eligibility_status,
+        source_commit_sha=source_commit_sha,
+    )
+
+
+@dataclass(frozen=True)
+class InstrumentIngestionResult:
+    """Result summary for an instrument-master fetch and local persistence run."""
+
+    instruments: tuple[InstrumentRecord, ...]
+    total_raw_records: int
+    http_status: int
+    raw_path: Path
+    manifest_path: Path
+    manifest: ManifestRecord
+
+
+@dataclass(frozen=True)
+class SampleHistoryIngestionResult:
+    """Result summary for a historical sample fetch, validation, and persistence run."""
+
+    http_status: int
+    raw_path: Path
+    manifest_path: Path
+    validation_report_path: Path
+    manifest: ManifestRecord
+    validation_report: ValidationReport
+
+
+def fetch_and_persist_instruments(
+    provider: MarketDataProvider,
+    *,
+    output_dir: Path,
+    source_commit_sha: str | None = None,
+) -> InstrumentIngestionResult:
+    """Fetch public BOD instrument master, save raw bytes verbatim, and write manifest."""
+    result = provider.get_instruments()
+    metadata = provider.get_provider_metadata()
+    stamp = result.downloaded_at_utc[:10]
+    raw_rel = Path("raw") / metadata.provider / "instruments" / f"NSE_{stamp}.json.gz"
+    raw_path = output_dir / raw_rel
+    checksum = save_raw_bytes(raw_path, result.raw_body)
+
+    manifest = build_manifest(
+        metadata=metadata,
+        endpoint_identifier=metadata.instruments_url,
+        retrieved_at_utc=result.downloaded_at_utc,
+        record_count=len(result.instruments),
+        sha256=checksum,
+        raw_file_path=str(raw_rel),
+        provenance=(
+            f"Official {metadata.provider} BOD NSE instrument JSON "
+            f"(filtered NSE_EQ/EQ/NSE from {result.total_raw_records} total records)"
+        ),
+        source_commit_sha=source_commit_sha,
+    )
+    manifest_path = output_dir / "manifests" / f"instruments_{metadata.provider}_{stamp}.json"
+    write_json_artifact(manifest_path, manifest.to_dict())
+    return InstrumentIngestionResult(
+        instruments=result.instruments,
+        total_raw_records=result.total_raw_records,
+        http_status=result.http_status,
+        raw_path=raw_path,
+        manifest_path=manifest_path,
+        manifest=manifest,
+    )
+
+
+def _parse_optional_iso_date(raw: str | None) -> date | None:
+    if raw is None or len(raw) < 10:
+        return None
+    try:
+        return date.fromisoformat(raw[:10])
+    except ValueError:
+        return None
+
+
+def fetch_and_persist_sample_history(
+    provider: MarketDataProvider,
+    *,
+    instrument_key: str,
+    symbol: str | None,
+    interval: str,
+    from_date: date,
+    to_date: date,
+    output_dir: Path,
+    holidays: frozenset[date] = frozenset(),
+    calendar: ExchangeCalendar | None = None,
+    instruments: Sequence[InstrumentRecord] | None = None,
+    cas_eligible: bool | None = None,
+    cas_eligible_status: str | None = None,
+    cas_eligible_as_of_date: date | None = None,
+    historical_cas_eligibility_confirmed: bool = False,
+    source_commit_sha: str | None = None,
+) -> SampleHistoryIngestionResult:
+    """Fetch a bounded historical sample, persist raw JSON verbatim, validate, and manifest.
+
+    If the provider returns candles in strict descending order (newest-first),
+    raw bytes remain untouched on disk and a chronologically sorted copy is
+    validated with ``received_order='descending'`` and
+    ``sorted_for_validation=True`` explicitly recorded in the validation report.
+    Empty responses are preserved verbatim for audit and fail validation with
+    ``NO_DATA``.
+    """
+    result = provider.get_historical_candles(
+        instrument_key=instrument_key,
+        interval=interval,
+        from_date=from_date,
+        to_date=to_date,
+        instruments=instruments,
+    )
+    eff_cas_eligible = cas_eligible
+    eff_cas_status = cas_eligible_status
+    eff_cas_as_of = cas_eligible_as_of_date
+    if instruments is not None and eff_cas_eligible is None and eff_cas_status is None:
+        matched = next(
+            (rec for rec in instruments if rec.instrument_key.strip() == result.instrument_key),
+            None,
+        )
+        if matched is not None:
+            eff_cas_eligible = matched.cas_eligible
+            eff_cas_status = matched.cas_eligible_status
+            if eff_cas_as_of is None:
+                eff_cas_as_of = _parse_optional_iso_date(matched.downloaded_at)
+
+    metadata = provider.get_provider_metadata()
+    safe_key = _safe_slug(result.instrument_key)
+    filename = f"{safe_key}_{interval}_{from_date.isoformat()}_{to_date.isoformat()}.json"
+    raw_rel = Path("raw") / metadata.provider / "historical" / filename
+    raw_path = output_dir / raw_rel
+    checksum = save_raw_bytes(raw_path, result.raw_body)
+
+    raw_report = validate_candles(
+        result.candles,
+        expected_timezone=metadata.exchange_timezone,
+        holidays=holidays,
+        calendar=calendar,
+        from_date=from_date,
+        to_date=to_date,
+        require_chronological=False,
+        cas_eligible=eff_cas_eligible,
+        cas_eligible_status=eff_cas_status,
+        cas_eligible_as_of_date=eff_cas_as_of,
+        historical_cas_eligibility_confirmed=historical_cas_eligibility_confirmed,
+    )
+    if raw_report.received_order == "descending":
+        ordered_candles = sorted(result.candles, key=lambda candle: candle.timestamp)
+        validation_report = validate_candles(
+            ordered_candles,
+            expected_timezone=metadata.exchange_timezone,
+            holidays=holidays,
+            calendar=calendar,
+            from_date=from_date,
+            to_date=to_date,
+            require_chronological=True,
+            sorted_for_validation=True,
+            cas_eligible=eff_cas_eligible,
+            cas_eligible_status=eff_cas_status,
+            cas_eligible_as_of_date=eff_cas_as_of,
+            historical_cas_eligibility_confirmed=historical_cas_eligibility_confirmed,
+        )
+        # Preserve observed raw order explicitly alongside post-sort check.
+        validation_report = replace(
+            validation_report,
+            received_order="descending",
+            received_chronological=False,
+            sorted_for_validation=True,
+        )
+    else:
+        validation_report = validate_candles(
+            result.candles,
+            expected_timezone=metadata.exchange_timezone,
+            holidays=holidays,
+            calendar=calendar,
+            from_date=from_date,
+            to_date=to_date,
+            require_chronological=True,
+            sorted_for_validation=False,
+            cas_eligible=eff_cas_eligible,
+            cas_eligible_status=eff_cas_status,
+            cas_eligible_as_of_date=eff_cas_as_of,
+            historical_cas_eligibility_confirmed=historical_cas_eligibility_confirmed,
+        )
+
+    base_name = (
+        f"historical_{metadata.provider}_{safe_key}_{interval}_"
+        f"{from_date.isoformat()}_{to_date.isoformat()}"
+    )
+    manifest_path = output_dir / "manifests" / f"{base_name}.json"
+    validation_path = output_dir / "manifests" / f"{base_name}.validation.json"
+
+    manifest = build_manifest(
+        metadata=metadata,
+        endpoint_identifier=result.endpoint_identifier,
+        retrieved_at_utc=result.retrieved_at_utc,
+        record_count=len(result.candles),
+        sha256=checksum,
+        raw_file_path=str(raw_rel),
+        provenance=(
+            f"Upstox {metadata.api_version} historical candle fetch; "
+            f"private research use only (no redistribution)."
+        ),
+        instrument_key=result.instrument_key,
+        symbol=symbol,
+        interval=interval,
+        from_date=from_date.isoformat(),
+        to_date=to_date.isoformat(),
+        session_classification_version=validation_report.session_classification_version,
+        session_schedule_ids=validation_report.session_schedule_ids,
+        session_schedule_sources=validation_report.session_schedule_sources,
+        cas_eligible_at_retrieval=validation_report.cas_eligible,
+        cas_eligible_status=validation_report.cas_eligible_status,
+        cas_eligible_as_of_date=validation_report.cas_eligible_as_of_date,
+        historical_cas_eligibility_status=validation_report.historical_cas_eligibility_status,
+        source_commit_sha=source_commit_sha,
+    )
+    write_json_artifact(manifest_path, manifest.to_dict())
+    write_json_artifact(validation_path, validation_report.to_dict())
+    return SampleHistoryIngestionResult(
+        http_status=result.http_status,
+        raw_path=raw_path,
+        manifest_path=manifest_path,
+        validation_report_path=validation_path,
+        manifest=manifest,
+        validation_report=validation_report,
+    )

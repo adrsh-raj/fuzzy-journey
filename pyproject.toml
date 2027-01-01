@@ -5,16 +5,20 @@ build-backend = "hatchling.build"
 [project]
 name = "fuzzy-journey"
 version = "0.1.0"
-description = "AI-assisted NSE cash-equity trading intelligence research platform (Phase 0 foundation)."
+description = "AI-assisted NSE cash-equity trading intelligence research platform (Phase 1 data-source foundation)."
 readme = "README.md"
 requires-python = ">=3.11,<3.12"
-dependencies = []
+dependencies = [
+  "httpx>=0.28,<1",
+  "pyyaml>=6.0.2,<7",
+]
 
 [project.optional-dependencies]
 dev = [
   "mypy>=1.13,<2",
   "pytest>=8.3,<9",
   "ruff>=0.8,<1",
+  "types-PyYAML>=6.0.12,<7",
 ]
 
 [tool.hatch.build.targets.wheel]
@@ -31,7 +35,7 @@ markers = [
 [tool.ruff]
 target-version = "py311"
 line-length = 100
-src = ["src", "tests"]
+src = ["src", "tests", "scripts"]
 
 [tool.ruff.lint]
 select = [
