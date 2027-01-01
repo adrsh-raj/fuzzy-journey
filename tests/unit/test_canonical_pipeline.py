@@ -38,6 +38,14 @@ ENDPOINT_TEMPLATE = (
 )
 
 
+def _write_manifest_and_sidecar(path: Path, payload: dict[str, object]) -> None:
+    encoded = json.dumps(payload, indent=2).encode("utf-8")
+    path.write_bytes(encoded)
+    path.with_suffix(path.suffix + ".sha256").write_text(
+        hashlib.sha256(encoded).hexdigest() + "\n", encoding="ascii"
+    )
+
+
 def _write_phase1_fixture(
     data_dir: Path,
     rows: list[object],
@@ -82,12 +90,7 @@ def _write_phase1_fixture(
     }
     manifest_path = data_dir / "manifests" / manifest_name
     manifest_path.parent.mkdir(parents=True, exist_ok=True)
-    manifest_bytes = json.dumps(manifest_payload, indent=2).encode("utf-8")
-    manifest_path.write_bytes(manifest_bytes)
-    manifest_sha = hashlib.sha256(manifest_bytes).hexdigest()
-    manifest_path.with_suffix(manifest_path.suffix + ".sha256").write_text(
-        manifest_sha + "\n", encoding="ascii"
-    )
+    _write_manifest_and_sidecar(manifest_path, manifest_payload)
     return manifest_path, raw_path, raw_bytes
 
 
@@ -607,20 +610,20 @@ def test_manifest_exchange_timezone_pinned_to_asia_kolkata(
     mp, _, raw_bytes = _write_phase1_fixture(tmp_path, rows)
     manifest = json.loads(mp.read_text(encoding="utf-8"))
     manifest["exchange_timezone"] = bad_tz
-    mp.write_text(json.dumps(manifest), encoding="utf-8")
+    _write_manifest_and_sidecar(mp, manifest)
 
     with pytest.raises(RawArtifactVerificationError, match="exchange_timezone"):
         load_phase1_manifest(mp, data_dir=tmp_path)
 
     # Also test missing key entirely.
     del manifest["exchange_timezone"]
-    mp.write_text(json.dumps(manifest), encoding="utf-8")
+    _write_manifest_and_sidecar(mp, manifest)
     with pytest.raises(RawArtifactVerificationError, match="exchange_timezone"):
         load_phase1_manifest(mp, data_dir=tmp_path)
 
     # Defense-in-depth: direct SourceManifestRef bypass with UTC rejected by normalize_raw_artifact.
     manifest["exchange_timezone"] = "Asia/Kolkata"
-    mp.write_text(json.dumps(manifest), encoding="utf-8")
+    _write_manifest_and_sidecar(mp, manifest)
     valid_src = load_phase1_manifest(mp, data_dir=tmp_path)
     bad_src = replace(valid_src, exchange_timezone="UTC")
     with pytest.raises(RawArtifactVerificationError, match="Asia/Kolkata"):
