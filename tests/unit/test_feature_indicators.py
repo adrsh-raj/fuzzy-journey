@@ -217,7 +217,6 @@ def test_indicator_parameter_validation(factory: object) -> None:
         factory()
 
 
-
 @pytest.mark.unit
 def test_intraday_atr_excludes_overnight_gap_from_true_range() -> None:
     total = WilderATRIndicator(period=2)

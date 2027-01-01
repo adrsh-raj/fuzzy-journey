@@ -70,7 +70,6 @@ class WilderATRIndicator:
         return self._value
 
 
-
 class IntradayWilderATRIndicator:
     """Wilder ATR that excludes overnight gaps from true-range observations.
 
@@ -99,9 +98,7 @@ class IntradayWilderATRIndicator:
         copied._value = self._value
         return copied
 
-    def update(
-        self, session_date: str, high: float, low: float, close: float
-    ) -> float | None:
+    def update(self, session_date: str, high: float, low: float, close: float) -> float | None:
         """Update intraday true range and return the smoothed ATR."""
         if session_date != self._session_date or self._prev_close is None:
             true_range = high - low
@@ -125,9 +122,7 @@ class IntradayWilderATRIndicator:
                 self._value = self._tr_sum / self._period
             return self._value
 
-        next_value = (
-            self._value * (self._period - 1) + true_range
-        ) / self._period
+        next_value = (self._value * (self._period - 1) + true_range) / self._period
         if not math.isfinite(next_value):
             raise OverflowError("intraday ATR update overflowed to non-finite.")
         self._value = next_value

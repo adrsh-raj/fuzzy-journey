@@ -89,9 +89,7 @@ class ExchangeCalendar:
                 or not isinstance(bounds, Sequence)
                 or len(bounds) != 2
             ):
-                raise TypeError(
-                    f"special_sessions[{day.isoformat()}] must be a (start, end) pair."
-                )
+                raise TypeError(f"special_sessions[{day.isoformat()}] must be a (start, end) pair.")
             start, end = bounds
             if not isinstance(start, time) or not isinstance(end, time):
                 raise TypeError("special-session bounds must be datetime.time values.")
@@ -100,11 +98,7 @@ class ExchangeCalendar:
             if end < start:
                 raise ValueError("special-session end must not precede its start.")
             for label, bound in (("start", start), ("end", end)):
-                if (
-                    bound.minute % 5 != 0
-                    or bound.second != 0
-                    or bound.microsecond != 0
-                ):
+                if bound.minute % 5 != 0 or bound.second != 0 or bound.microsecond != 0:
                     raise ValueError(
                         f"special-session {label} must align to the 5-minute bar grid."
                     )

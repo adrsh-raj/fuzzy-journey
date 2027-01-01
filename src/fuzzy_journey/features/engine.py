@@ -531,20 +531,16 @@ class FeatureEngine:
             validated.volume,
         )
         volume_sma, relative_volume = work_volume.update(validated.volume)
-        volume_same_slot_median_20d, rvol_same_slot_median_20d = (
-            work_same_slot_volume.update(
-                validated.exchange_local_date,
-                validated.exchange_local_time,
-                validated.volume,
-            )
+        volume_same_slot_median_20d, rvol_same_slot_median_20d = work_same_slot_volume.update(
+            validated.exchange_local_date,
+            validated.exchange_local_time,
+            validated.volume,
         )
         pct_returns, log_returns = work_returns.update(validated.close)
         realized_volatility = work_realized_vol.update(validated.close)
         volatility_regime = work_vol_regime.update(realized_volatility)
-        intraday_bar_log_return, realized_volatility_intraday = (
-            work_realized_vol_intraday.update(
-                validated.exchange_local_date, validated.close
-            )
+        intraday_bar_log_return, realized_volatility_intraday = work_realized_vol_intraday.update(
+            validated.exchange_local_date, validated.close
         )
         atr_intraday = work_atr_intraday.update(
             validated.exchange_local_date,
@@ -553,9 +549,11 @@ class FeatureEngine:
             validated.close,
         )
         overnight_gap_return: float | None = None
-        if self._prev_local_date is not None and (
-            self._prev_local_date != validated.exchange_local_date
-        ) and self._last_close is not None:
+        if (
+            self._prev_local_date is not None
+            and (self._prev_local_date != validated.exchange_local_date)
+            and self._last_close is not None
+        ):
             overnight_gap_return = validated.open / self._last_close - 1.0
             if not math.isfinite(overnight_gap_return):
                 raise OverflowError("overnight_gap_return overflowed to non-finite.")

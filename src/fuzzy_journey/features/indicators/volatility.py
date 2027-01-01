@@ -147,7 +147,6 @@ class VolatilityRegimeIndicator:
         return regime
 
 
-
 class IntradayRealizedVolatilityIndicator:
     """Sample standard deviation of within-session one-bar log returns.
 
@@ -172,9 +171,7 @@ class IntradayRealizedVolatilityIndicator:
         copied._log_returns = deque(self._log_returns, maxlen=self._window)
         return copied
 
-    def update(
-        self, session_date: str, close: float
-    ) -> tuple[float | None, float | None]:
+    def update(self, session_date: str, close: float) -> tuple[float | None, float | None]:
         """Return this bar's intraday log return and rolling intraday volatility."""
         if session_date != self._session_date or self._prev_close is None:
             self._session_date = session_date
@@ -194,9 +191,7 @@ class IntradayRealizedVolatilityIndicator:
             return log_return, None
 
         mean = sum(self._log_returns) / self._window
-        variance = sum((value - mean) ** 2 for value in self._log_returns) / (
-            self._window - 1
-        )
+        variance = sum((value - mean) ** 2 for value in self._log_returns) / (self._window - 1)
         volatility = math.sqrt(variance)
         if not math.isfinite(volatility):
             raise OverflowError("intraday realized volatility overflowed to non-finite.")

@@ -442,7 +442,6 @@ def test_feature_config_defensively_copies_mutable_sequences() -> None:
         FeatureConfig(return_horizons={1, 3, 6})  # type: ignore[arg-type]
 
 
-
 @pytest.mark.unit
 def test_engine_exposes_overnight_intraday_and_same_slot_features_without_leakage() -> None:
     config = FeatureConfig(
@@ -462,9 +461,7 @@ def test_engine_exposes_overnight_intraday_and_same_slot_features_without_leakag
     engine = FeatureEngine(config=config)
     first_day = datetime(2026, 7, 1, 9, 15, tzinfo=IST)
     first = _make_candle(first_day, 100.0, 101.0, 99.0, 100.0, volume=100)
-    second = _make_candle(
-        first_day + timedelta(minutes=5), 100.0, 102.0, 99.0, 101.0, volume=100
-    )
+    second = _make_candle(first_day + timedelta(minutes=5), 100.0, 102.0, 99.0, 101.0, volume=100)
     next_day = datetime(2026, 7, 2, 9, 15, tzinfo=IST)
     opening = _make_candle(next_day, 106.0, 107.0, 105.0, 106.0, volume=100)
     next_bar = _make_candle(

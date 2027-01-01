@@ -73,7 +73,6 @@ class RollingVolumeIndicator:
         return volume_sma, relative_volume
 
 
-
 class SameSlotRelativeVolumeIndicator:
     """Compare each 5-minute slot with its own previous-session volume history.
 
@@ -95,18 +94,14 @@ class SameSlotRelativeVolumeIndicator:
             or min_sessions <= 0
             or min_sessions > lookback_sessions
         ):
-            raise ValueError(
-                "min_sessions must be positive and no greater than lookback_sessions."
-            )
+            raise ValueError("min_sessions must be positive and no greater than lookback_sessions.")
         self._lookback_sessions = lookback_sessions
         self._min_sessions = min_sessions
         self._history: dict[str, deque[tuple[str, int]]] = {}
 
     def clone(self) -> SameSlotRelativeVolumeIndicator:
         """Return an independent copy of every time-slot history."""
-        copied = SameSlotRelativeVolumeIndicator(
-            self._lookback_sessions, self._min_sessions
-        )
+        copied = SameSlotRelativeVolumeIndicator(self._lookback_sessions, self._min_sessions)
         copied._history = {
             slot: deque(values, maxlen=self._lookback_sessions)
             for slot, values in self._history.items()
@@ -125,13 +120,9 @@ class SameSlotRelativeVolumeIndicator:
             raise ValueError("volume must be a non-negative integer.")
 
         slot = session_time[:5]
-        history = self._history.setdefault(
-            slot, deque(maxlen=self._lookback_sessions)
-        )
+        history = self._history.setdefault(slot, deque(maxlen=self._lookback_sessions))
         prior_volumes = [
-            prior_volume
-            for prior_date, prior_volume in history
-            if prior_date < session_date
+            prior_volume for prior_date, prior_volume in history if prior_date < session_date
         ][-self._lookback_sessions :]
         baseline: float | None = None
         relative: float | None = None
