@@ -299,7 +299,7 @@ def test_h1_h16_h24_session_context_rejects_bad_special_schedules_and_bounds() -
         SessionContext(
             calendar=ExchangeCalendar(special_sessions={sun: (time(19, 0), time(18, 0))})
         )
-    with pytest.raises(ValueError, match="5-minute bar-start grid"):
+    with pytest.raises(ValueError, match="5-minute bar grid"):
         SessionContext(
             calendar=ExchangeCalendar(special_sessions={sun: (time(18, 17), time(19, 10))})
         )
