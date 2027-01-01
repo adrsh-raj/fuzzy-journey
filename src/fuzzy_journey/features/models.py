@@ -274,6 +274,7 @@ class FeatureRecord:
     ema_alignment: EmaAlignment | None
     atr_normalized_ema_spread: float | None
     volatility_regime: VolatilityRegime | None
+    volatility_regime_intraday: VolatilityRegime | None
     # Separately versioned total-vs-intraday risk and same-slot volume outputs (F8/F9).
     overnight_gap_return: float | None
     intraday_bar_log_return: float | None
@@ -315,6 +316,9 @@ class FeatureRecord:
                 or not math.isfinite(float(value))
             ):
                 raise ValueError(f"{field_name} must be a finite number or None.")
+        for field_name in ("volatility_regime", "volatility_regime_intraday"):
+            if getattr(self, field_name) not in (None, "LOW", "NORMAL", "HIGH"):
+                raise ValueError(f"{field_name} must be LOW, NORMAL, HIGH, or None.")
         if self.available_at_utc != self.bar_end_utc:
             raise ValueError(
                 "available_at_utc must equal bar_end_utc "
@@ -466,6 +470,7 @@ class FeatureRecord:
             "ema_alignment": self.ema_alignment,
             "atr_normalized_ema_spread": self.atr_normalized_ema_spread,
             "volatility_regime": self.volatility_regime,
+            "volatility_regime_intraday": self.volatility_regime_intraday,
             "overnight_gap_return": self.overnight_gap_return,
             "intraday_bar_log_return": self.intraday_bar_log_return,
             "atr_intraday": self.atr_intraday,

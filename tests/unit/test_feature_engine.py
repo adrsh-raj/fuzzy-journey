@@ -489,7 +489,61 @@ def test_engine_exposes_overnight_intraday_and_same_slot_features_without_leakag
 
 
 @pytest.mark.unit
-def test_burn_in_override_cannot_precede_indicator_warmup_floor() -> None:
+def test_intraday_volatility_regime_ignores_overnight_gap() -> None:
+    config = FeatureConfig(
+        ema_periods=(2, 3, 4),
+        ema_alignment_periods=(2, 3, 4),
+        ema_spread_periods=(2, 3),
+        rsi_period=2,
+        atr_period=2,
+        volume_sma_period=2,
+        relative_volume_period=2,
+        return_horizons=(1, 2),
+        realized_volatility_window=2,
+        volatility_regime_lookback=2,
+        same_slot_volume_lookback=10,
+        same_slot_volume_min_sessions=10,
+    )
+    engine = FeatureEngine(config=config)
+    first_day = datetime(2026, 7, 1, 9, 15, tzinfo=IST)
+    first_day_closes = [100.0, 101.0, 102.01, 103.0301, 104.060401, 105.10100501]
+    records = []
+    for index, close in enumerate(first_day_closes):
+        records.append(
+            engine.step(
+                _make_candle(
+                    first_day + timedelta(minutes=5 * index),
+                    close,
+                    close * 1.001,
+                    close * 0.999,
+                    close,
+                )
+            )
+        )
+
+    second_day = datetime(2026, 7, 2, 9, 15, tzinfo=IST)
+    for index, close in enumerate([200.0, 202.0, 204.02]):
+        records.append(
+            engine.step(
+                _make_candle(
+                    second_day + timedelta(minutes=5 * index),
+                    close,
+                    close * 1.001,
+                    close * 0.999,
+                    close,
+                )
+            )
+        )
+
+    assert records[6].volatility_regime == "HIGH"
+    assert records[6].realized_volatility_intraday is None
+    assert records[6].volatility_regime_intraday is None
+    assert records[8].realized_volatility_intraday == pytest.approx(0.0, abs=1e-10)
+    assert records[8].volatility_regime_intraday == "NORMAL"
+
+
+@pytest.mark.unit
+def test_burn_in_override_cannot_precede_indicator_warmup_floor() -> None
     config = FeatureConfig(
         ema_periods=(3, 5, 8),
         ema_alignment_periods=(3, 5, 8),

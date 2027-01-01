@@ -8,8 +8,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 # Controlled code-level provenance constants (never caller-settable on FeatureConfig).
-FEATURE_SCHEMA_VERSION = "1.2"
-FEATURE_ENGINE_VERSION = "1.2"
+FEATURE_SCHEMA_VERSION = "1.3"
+FEATURE_ENGINE_VERSION = "1.3"
 CONFIG_HASH_VERSION = "1.1"
 BURN_IN_POLICY_VERSION = "1.1"
 SERIES_DIGEST_VERSION = "1.0"

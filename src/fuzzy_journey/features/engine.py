@@ -354,6 +354,11 @@ class FeatureEngine:
             low_percentile=self._config.volatility_regime_low_percentile,
             high_percentile=self._config.volatility_regime_high_percentile,
         )
+        self._vol_regime_intraday = VolatilityRegimeIndicator(
+            lookback=self._config.volatility_regime_lookback,
+            low_percentile=self._config.volatility_regime_low_percentile,
+            high_percentile=self._config.volatility_regime_high_percentile,
+        )
 
         self._hasher = hashlib.sha256(_SERIES_DIGEST_DOMAIN)
         self._count = 0
@@ -481,6 +486,7 @@ class FeatureEngine:
         work_realized_vol = self._realized_vol.clone()
         work_realized_vol_intraday = self._realized_vol_intraday.clone()
         work_vol_regime = self._vol_regime.clone()
+        work_vol_regime_intraday = self._vol_regime_intraday.clone()
         work_hasher = self._hasher.copy()
 
         preceding_intraday_gap = False
@@ -541,6 +547,9 @@ class FeatureEngine:
         volatility_regime = work_vol_regime.update(realized_volatility)
         intraday_bar_log_return, realized_volatility_intraday = work_realized_vol_intraday.update(
             validated.exchange_local_date, validated.close
+        )
+        volatility_regime_intraday = work_vol_regime_intraday.update(
+            realized_volatility_intraday
         )
         atr_intraday = work_atr_intraday.update(
             validated.exchange_local_date,
@@ -638,6 +647,7 @@ class FeatureEngine:
             ema_alignment=ema_alignment,
             atr_normalized_ema_spread=atr_normalized_ema_spread,
             volatility_regime=volatility_regime,
+            volatility_regime_intraday=volatility_regime_intraday,
             overnight_gap_return=overnight_gap_return,
             intraday_bar_log_return=intraday_bar_log_return,
             atr_intraday=atr_intraday,
@@ -675,6 +685,7 @@ class FeatureEngine:
         self._realized_vol = work_realized_vol
         self._realized_vol_intraday = work_realized_vol_intraday
         self._vol_regime = work_vol_regime
+        self._vol_regime_intraday = work_vol_regime_intraday
         self._hasher = work_hasher
         self._instrument_key = next_instrument_key
         self._provider = next_provider
