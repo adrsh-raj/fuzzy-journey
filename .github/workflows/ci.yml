@@ -72,7 +72,21 @@ jobs:
               "fuzzy_journey.data.providers",
               "fuzzy_journey.data.validation",
               "fuzzy_journey.data.ingestion",
+              "fuzzy_journey.data.canonical",
+              "fuzzy_journey.data.storage",
               "fuzzy_journey.features",
+              "fuzzy_journey.features.config",
+              "fuzzy_journey.features.models",
+              "fuzzy_journey.features.session",
+              "fuzzy_journey.features.engine",
+              "fuzzy_journey.features.indicators",
+              "fuzzy_journey.features.indicators.ema",
+              "fuzzy_journey.features.indicators.rsi",
+              "fuzzy_journey.features.indicators.atr",
+              "fuzzy_journey.features.indicators.vwap",
+              "fuzzy_journey.features.indicators.volume",
+              "fuzzy_journey.features.indicators.returns",
+              "fuzzy_journey.features.indicators.volatility",
               "fuzzy_journey.signals",
               "fuzzy_journey.backtest",
               "fuzzy_journey.evaluation",
@@ -80,5 +94,5 @@ jobs:
               "fuzzy_journey.reporting",
           ):
               importlib.import_module(name)
-          print("All Phase 1 modules imported successfully from built wheel.")
+          print("All 28 packaged modules (through Phase 3.1) imported successfully from built wheel.")
           '
