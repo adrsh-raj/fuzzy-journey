@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+from dataclasses import replace
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -14,6 +15,8 @@ import pytest
 from fuzzy_journey.data.canonical import (
     CANONICAL_SCHEMA_VERSION,
     DEFAULT_NORMALIZATION_VERSION,
+    CanonicalPipelineError,
+    NormalizationBatch,
     RawArtifactVerificationError,
     RowOutcome,
     load_phase1_manifest,
@@ -503,3 +506,176 @@ def test_deterministic_reproducibility_and_dry_run_no_db_mutation(tmp_path: Path
     assert s_dry2.accepted_inserted == 0
     assert s_dry2.database_modified is False
     assert before_sha == after_sha
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "bad_tz",
+    ["UTC", "Asia/Dubai", "", "   ", "Mars/Olympus_Mons", None, 123, ["Asia/Kolkata"]],
+)
+def test_manifest_exchange_timezone_pinned_to_asia_kolkata(
+    tmp_path: Path,
+    bad_tz: object,
+) -> None:
+    rows: list[object] = [["2026-12-07T09:15:00+00:00", 100.0, 101.0, 99.0, 100.5, 500]]
+    mp, _, raw_bytes = _write_phase1_fixture(tmp_path, rows)
+    manifest = json.loads(mp.read_text(encoding="utf-8"))
+    manifest["exchange_timezone"] = bad_tz
+    mp.write_text(json.dumps(manifest), encoding="utf-8")
+
+    with pytest.raises(RawArtifactVerificationError, match="exchange_timezone"):
+        load_phase1_manifest(mp, data_dir=tmp_path)
+
+    # Also test missing key entirely.
+    del manifest["exchange_timezone"]
+    mp.write_text(json.dumps(manifest), encoding="utf-8")
+    with pytest.raises(RawArtifactVerificationError, match="exchange_timezone"):
+        load_phase1_manifest(mp, data_dir=tmp_path)
+
+    # Defense-in-depth: direct SourceManifestRef bypass with UTC rejected by normalize_raw_artifact.
+    manifest["exchange_timezone"] = "Asia/Kolkata"
+    mp.write_text(json.dumps(manifest), encoding="utf-8")
+    valid_src = load_phase1_manifest(mp, data_dir=tmp_path)
+    bad_src = replace(valid_src, exchange_timezone="UTC")
+    with pytest.raises(RawArtifactVerificationError, match="Asia/Kolkata"):
+        normalize_raw_artifact(bad_src, raw_bytes, ingested_at_utc=FIXED_INGEST)
+
+
+@pytest.mark.unit
+def test_replay_equivalence_detects_all_material_metadata_changes(tmp_path: Path) -> None:
+    # 11% range bar triggers HIGH_INTRABAR_RANGE_OUTLIER when threshold drops from 0.20 to 0.05.
+    rows: list[object] = [["2026-12-07T09:15:00+05:30", 100.0, 110.0, 99.0, 105.0, 500]]
+    mp, _, raw_bytes = _write_phase1_fixture(tmp_path, rows)
+    src = load_phase1_manifest(mp, data_dir=tmp_path)
+    base_batch = normalize_raw_artifact(src, raw_bytes, ingested_at_utc=FIXED_INGEST)
+    base_candle = base_batch.accepted_candles[0]
+    db_path = tmp_path / "canonical" / "eq.sqlite3"
+
+    with SQLiteCanonicalStore(db_path) as store:
+        assert store.ingest_batch(base_batch).accepted_inserted == 1
+
+        # 1. Identical data with a LATER ingested_at_utc -> DUPLICATE_UNCHANGED.
+        later_batch = normalize_raw_artifact(
+            src, raw_bytes, ingested_at_utc="2027-01-02T10:00:00+00:00"
+        )
+        assert store.ingest_batch(later_batch, dry_run=True).duplicate_unchanged == 1
+        assert store.ingest_batch(later_batch).duplicate_unchanged == 1
+
+        # 2. Same raw source + same normalization_version + changed outlier threshold -> CONFLICT.
+        outlier_batch = normalize_raw_artifact(
+            src,
+            raw_bytes,
+            ingested_at_utc="2027-01-02T11:00:00+00:00",
+            outlier_max_bar_range_pct=0.05,
+        )
+        assert store.ingest_batch(outlier_batch, dry_run=True).source_conflicts == 1
+        res_outlier = store.ingest_batch(outlier_batch)
+        assert res_outlier.source_conflicts == 1
+        assert res_outlier.duplicate_unchanged == 0
+        assert store.fetch_canonical_candles()[0].quality_flags == ()  # Original preserved!
+
+        # 3. Parameterized metadata-only mutations under identical uniqueness key -> CONFLICT.
+        cases = [
+            ("quality_flags", replace(base_candle, quality_flags=("ZERO_VOLUME",))),
+            ("cas_eligible_status", replace(base_candle, cas_eligible_status="missing")),
+            (
+                "historical_cas_eligibility_status",
+                replace(base_candle, historical_cas_eligibility_status="NOT_ASSESSED"),
+            ),
+            ("session_class", replace(base_candle, session_class="closing_auction")),
+            ("session_schedule_id", replace(base_candle, session_schedule_id="other_sched_v9")),
+            ("source_raw_sha256", replace(base_candle, source_raw_sha256="a" * 64)),
+            ("source_record_index", replace(base_candle, source_record_index=7)),
+            ("trading_symbol", replace(base_candle, trading_symbol="OTHER")),
+            ("schema_version", replace(base_candle, schema_version="9.9")),
+            ("close", replace(base_candle, close=106.0)),
+        ]
+        for field_name, mutated in cases:
+            mutated_src = replace(src, raw_sha256=mutated.source_raw_sha256)
+            mutated_batch = NormalizationBatch(
+                **{
+                    **base_batch.__dict__,
+                    "source": mutated_src,
+                    "accepted_candles": (mutated,),
+                    "raw_payload_by_index": {
+                        mutated.source_record_index: base_batch.raw_payload_by_index[0]
+                    },
+                }
+            )
+            dry = store.ingest_batch(mutated_batch, dry_run=True)
+            real = store.ingest_batch(mutated_batch)
+            assert dry.source_conflicts == 1, f"dry_run missed {field_name}"
+            assert real.source_conflicts == 1, f"ingest missed {field_name}"
+            assert real.duplicate_unchanged == 0, f"silent no-op on {field_name}"
+            # Verify existing row remains intact.
+            current = store.fetch_canonical_candles(normalization_version="1.0")
+            assert len(current) == 1
+            assert current[0].close == 105.0
+            assert current[0].cas_eligible_status == "eligible"
+            assert current[0].quality_flags == ()
+
+
+@pytest.mark.unit
+def test_cross_artifact_conflict_preserves_complete_source_row_and_reference(
+    tmp_path: Path,
+) -> None:
+    row_a: list[object] = ["2026-12-07T09:15:00+05:30", 100, 101, 99, 100.5, 500, 12]
+    row_b: list[object] = [
+        "2026-12-07T09:15:00+05:30",
+        100,  # integer preserved as int (not coerced to 100.0)
+        105,
+        99,
+        104.0,
+        999,
+        99,  # optional open_interest
+        {"provider_tag": "rev2", "flags": [1, True, None]},  # extra provider dict
+        "audit-marker",  # extra metadata element
+    ]
+    mp_a, raw_a_path, raw_a_bytes = _write_phase1_fixture(
+        tmp_path, [row_a], raw_name="art_a.json", manifest_name="man_a.json"
+    )
+    mp_b, raw_b_path, raw_b_bytes = _write_phase1_fixture(
+        tmp_path, [row_b], raw_name="art_b.json", manifest_name="man_b.json"
+    )
+    src_a = load_phase1_manifest(mp_a, data_dir=tmp_path)
+    src_b = load_phase1_manifest(mp_b, data_dir=tmp_path)
+    batch_a = normalize_raw_artifact(src_a, raw_a_bytes, ingested_at_utc=FIXED_INGEST)
+    batch_b = normalize_raw_artifact(src_b, raw_b_bytes, ingested_at_utc=FIXED_INGEST)
+
+    db_path = tmp_path / "canonical" / "conflict_prov.sqlite3"
+    with SQLiteCanonicalStore(db_path) as store:
+        assert store.ingest_batch(batch_a).accepted_inserted == 1
+        res_b = store.ingest_batch(batch_b)
+        assert res_b.source_conflicts == 1
+
+        # Existing Artifact A row stays completely untouched.
+        canonical = store.fetch_canonical_candles()
+        assert len(canonical) == 1
+        assert canonical[0].close == 100.5
+        assert canonical[0].open_interest == 12
+        assert canonical[0].source_raw_sha256 == src_a.raw_sha256
+
+        # Artifact B quarantine record keeps full parsed row + immutable artifact reference.
+        conflicts = store.fetch_quarantine_records(outcome="source_conflict")
+        assert len(conflicts) == 1
+        q = conflicts[0]
+        assert q.source_raw_sha256 == src_b.raw_sha256
+        assert q.source_record_index == 0
+        assert q.source_raw_file_path == src_b.raw_file_path
+        assert q.source_manifest_file_path == src_b.manifest_file_path
+        parsed_q_row = json.loads(q.raw_payload_json)
+        assert parsed_q_row == row_b
+        assert type(parsed_q_row[1]) is int
+        assert parsed_q_row[7] == {"provider_tag": "rev2", "flags": [1, True, None]}
+        assert parsed_q_row[8] == "audit-marker"
+
+        # Authoritative raw bytes remain unchanged and retrievable via reference + SHA256.
+        assert raw_a_path.read_bytes() == raw_a_bytes
+        assert raw_b_path.read_bytes() == raw_b_bytes
+        verified_b_bytes = resolve_and_verify_raw_artifact(src_b, data_dir=tmp_path)
+        assert json.loads(verified_b_bytes)["data"]["candles"][q.source_record_index] == row_b
+
+        # Missing raw_payload_by_index fails loudly instead of reconstructing OHLCV.
+        stripped_batch = replace(batch_b, raw_payload_by_index={})
+        with pytest.raises(CanonicalPipelineError, match="refusing lossy OHLCV reconstruction"):
+            store.ingest_batch(stripped_batch)

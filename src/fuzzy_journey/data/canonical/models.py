@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from collections.abc import Iterable, Mapping
+from dataclasses import asdict, dataclass, field
 from enum import StrEnum
 
 CANONICAL_SCHEMA_VERSION = "1.0"
@@ -10,6 +11,10 @@ DEFAULT_NORMALIZATION_VERSION = "1.0"
 # Documented reviewable heuristic (aligned with NSE equity wide intrabar circuit bands).
 # Never discards or alters rows; only attaches HIGH_INTRABAR_RANGE_OUTLIER for review.
 DEFAULT_OUTLIER_MAX_BAR_RANGE_PCT = 0.20
+
+# Operational execution timestamp intentionally excluded from replay equivalence so
+# re-running identical data later does not raise a spurious conflict.
+REPLAY_EQUIVALENCE_EXCLUDED_FIELDS: tuple[str, ...] = ("ingested_at_utc",)
 
 
 class RowOutcome(StrEnum):
@@ -55,41 +60,62 @@ class CanonicalCandle:
     schema_version: str = CANONICAL_SCHEMA_VERSION
     quality_flags: tuple[str, ...] = ()
 
-    def canonical_values_tuple(
-        self,
-    ) -> tuple[
-        float,
-        float,
-        float,
-        float,
-        int,
-        int | None,
-        str,
-        str,
-        str,
-        str,
-        str,
-    ]:
-        """Return comparison tuple used to distinguish unchanged replays from conflicts."""
-        return (
-            self.open,
-            self.high,
-            self.low,
-            self.close,
-            self.volume,
-            self.open_interest,
-            self.session_class,
-            self.session_schedule_id,
-            self.historical_cas_eligibility_status,
-            self.exchange_local_date,
-            self.exchange_local_time,
-        )
+    def replay_equivalence_map(self) -> dict[str, object]:
+        """Return all material persisted fields used for replay-equivalence checks.
+
+        Includes all 28 material columns stored in ``canonical_candles``:
+        financial observations, timestamps/instrument identity, session/CAS metadata,
+        normalized ``quality_flags``, schema version, and source provenance.
+        Only operational execution metadata (``ingested_at_utc``) is excluded.
+        """
+        return {
+            "exchange": self.exchange,
+            "segment": self.segment,
+            "instrument_key": self.instrument_key,
+            "trading_symbol": self.trading_symbol,
+            "interval": self.interval,
+            "bar_start_utc": self.bar_start_utc,
+            "bar_end_utc": self.bar_end_utc,
+            "exchange_local_date": self.exchange_local_date,
+            "exchange_local_time": self.exchange_local_time,
+            "original_source_timestamp": self.original_source_timestamp,
+            "open": self.open,
+            "high": self.high,
+            "low": self.low,
+            "close": self.close,
+            "volume": self.volume,
+            "open_interest": self.open_interest,
+            "session_class": self.session_class,
+            "session_classification_version": self.session_classification_version,
+            "session_schedule_id": self.session_schedule_id,
+            "cas_eligible_status": self.cas_eligible_status,
+            "historical_cas_eligibility_status": self.historical_cas_eligibility_status,
+            "provider": self.provider,
+            "source_raw_sha256": self.source_raw_sha256,
+            "source_record_index": self.source_record_index,
+            "corporate_action_adjustment_status": self.corporate_action_adjustment_status,
+            "normalization_version": self.normalization_version,
+            "schema_version": self.schema_version,
+            "quality_flags": tuple(sorted(set(self.quality_flags))),
+        }
 
     def to_dict(self) -> dict[str, object]:
         """Serialize to a deterministic JSON-compatible dictionary."""
         payload = asdict(self)
         payload["quality_flags"] = list(self.quality_flags)
         return payload
+
+
+def diff_canonical_fields(
+    existing: Mapping[str, object],
+    incoming: Mapping[str, object],
+    *,
+    ignore_fields: Iterable[str] = (),
+) -> tuple[str, ...]:
+    """Return sorted field names where two replay-equivalence maps differ."""
+    ignored = set(ignore_fields)
+    all_keys = (set(existing) | set(incoming)) - ignored
+    return tuple(sorted(key for key in all_keys if existing.get(key) != incoming.get(key)))
 
 
 @dataclass(frozen=True)
@@ -119,6 +145,8 @@ class QuarantineRecord:
     validation_messages: tuple[str, ...]
     raw_payload_json: str
     ingested_at_utc: str
+    source_raw_file_path: str | None = None
+    source_manifest_file_path: str | None = None
 
     def to_dict(self) -> dict[str, object]:
         """Serialize to a deterministic JSON-compatible dictionary."""
@@ -179,6 +207,7 @@ class NormalizationBatch:
     missing_trading_dates: tuple[str, ...]
     coverage_status: str
     warnings: tuple[str, ...]
+    raw_payload_by_index: Mapping[int, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)

@@ -29,7 +29,9 @@ from fuzzy_journey.data.canonical.models import (
     NormalizationBatch,
     QuarantineRecord,
     RowOutcome,
+    diff_canonical_fields,
 )
+from fuzzy_journey.data.canonical.normalizer import CanonicalPipelineError
 
 _SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS schema_meta (
@@ -114,6 +116,8 @@ CREATE TABLE IF NOT EXISTS quarantine_records (
     validation_messages_json TEXT NOT NULL,
     raw_payload_json TEXT NOT NULL,
     ingested_at_utc TEXT NOT NULL,
+    source_raw_file_path TEXT,
+    source_manifest_file_path TEXT,
     UNIQUE (
         provider,
         source_raw_sha256,
@@ -193,21 +197,50 @@ def _compute_run_id(batch: NormalizationBatch, *, dry_run: bool) -> str:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:24]
 
 
-def _existing_values_tuple(
-    row: sqlite3.Row,
-) -> tuple[float, float, float, float, int, int | None, str, str, str, str, str]:
-    return (
-        float(row["open"]),
-        float(row["high"]),
-        float(row["low"]),
-        float(row["close"]),
-        int(row["volume"]),
-        int(row["open_interest"]) if row["open_interest"] is not None else None,
-        str(row["session_class"]),
-        str(row["session_schedule_id"]),
-        str(row["historical_cas_eligibility_status"]),
-        str(row["exchange_local_date"]),
-        str(row["exchange_local_time"]),
+def _row_to_canonical_candle(row: sqlite3.Row) -> CanonicalCandle:
+    """Rehydrate a full :class:`CanonicalCandle` from a ``canonical_candles`` row."""
+    return CanonicalCandle(
+        exchange=str(row["exchange"]),
+        segment=str(row["segment"]),
+        instrument_key=str(row["instrument_key"]),
+        trading_symbol=str(row["trading_symbol"]) if row["trading_symbol"] else None,
+        interval=str(row["interval"]),
+        bar_start_utc=str(row["bar_start_utc"]),
+        bar_end_utc=str(row["bar_end_utc"]),
+        exchange_local_date=str(row["exchange_local_date"]),
+        exchange_local_time=str(row["exchange_local_time"]),
+        original_source_timestamp=str(row["original_source_timestamp"]),
+        open=float(row["open"]),
+        high=float(row["high"]),
+        low=float(row["low"]),
+        close=float(row["close"]),
+        volume=int(row["volume"]),
+        open_interest=int(row["open_interest"]) if row["open_interest"] is not None else None,
+        session_class=str(row["session_class"]),
+        session_classification_version=str(row["session_classification_version"]),
+        session_schedule_id=str(row["session_schedule_id"]),
+        cas_eligible_status=str(row["cas_eligible_status"]),
+        historical_cas_eligibility_status=str(row["historical_cas_eligibility_status"]),
+        provider=str(row["provider"]),
+        source_raw_sha256=str(row["source_raw_sha256"]),
+        source_record_index=int(row["source_record_index"]),
+        ingested_at_utc=str(row["ingested_at_utc"]),
+        corporate_action_adjustment_status=str(row["corporate_action_adjustment_status"]),
+        normalization_version=str(row["normalization_version"]),
+        schema_version=str(row["schema_version"]),
+        quality_flags=tuple(json.loads(str(row["quality_flags_json"]))),
+    )
+
+
+def _compare_with_existing(
+    existing_row: sqlite3.Row,
+    incoming: CanonicalCandle,
+) -> tuple[str, ...]:
+    """Return sorted material canonical field names that differ (empty means unchanged)."""
+    existing_candle = _row_to_canonical_candle(existing_row)
+    return diff_canonical_fields(
+        existing_candle.replay_equivalence_map(),
+        incoming.replay_equivalence_map(),
     )
 
 
@@ -280,22 +313,22 @@ class SQLiteCanonicalStore:
         self,
         candle: CanonicalCandle,
         *,
+        batch: NormalizationBatch,
         existing_row: sqlite3.Row,
+        changed_fields: tuple[str, ...],
     ) -> QuarantineRecord:
-        existing_vals = _existing_values_tuple(existing_row)
-        incoming_vals = candle.canonical_values_tuple()
-        raw_payload = json.dumps(
-            {
-                "original_source_timestamp": candle.original_source_timestamp,
-                "open": candle.open,
-                "high": candle.high,
-                "low": candle.low,
-                "close": candle.close,
-                "volume": candle.volume,
-                "open_interest": candle.open_interest,
-            },
-            sort_keys=True,
-            separators=(",", ":"),
+        if candle.source_record_index not in batch.raw_payload_by_index:
+            raise CanonicalPipelineError(
+                "Missing complete serialized source row in batch.raw_payload_by_index for "
+                f"source_record_index={candle.source_record_index}; refusing lossy "
+                "OHLCV reconstruction on cross-artifact conflict."
+            )
+        raw_payload = batch.raw_payload_by_index[candle.source_record_index]
+        existing_map = _row_to_canonical_candle(existing_row).replay_equivalence_map()
+        incoming_map = candle.replay_equivalence_map()
+        diff_summary = ", ".join(
+            f"{name}({existing_map.get(name)!r} != {incoming_map.get(name)!r})"
+            for name in changed_fields
         )
         return QuarantineRecord(
             provider=candle.provider,
@@ -319,12 +352,16 @@ class SQLiteCanonicalStore:
             outcome=RowOutcome.SOURCE_CONFLICT.value,
             reason_codes=("SOURCE_VALUE_CONFLICT",),
             validation_messages=(
-                f"Existing canonical row (sha256={existing_row['source_raw_sha256']}) differs "
-                f"from incoming row (existing={existing_vals!r}, incoming={incoming_vals!r}); "
+                f"Existing canonical row (sha256={existing_row['source_raw_sha256']}, "
+                f"index={existing_row['source_record_index']}) differs from incoming row "
+                f"(raw={batch.source.raw_file_path}, sha256={candle.source_raw_sha256}, "
+                f"index={candle.source_record_index}) on fields: {diff_summary}; "
                 "existing row preserved untouched and incoming row quarantined.",
             ),
             raw_payload_json=raw_payload,
             ingested_at_utc=candle.ingested_at_utc,
+            source_raw_file_path=batch.source.raw_file_path,
+            source_manifest_file_path=batch.source.manifest_file_path,
         )
 
     def _simulate_dry_run(
@@ -345,9 +382,7 @@ class SQLiteCanonicalStore:
                     continue
                 cur = conn.execute(
                     """
-                    SELECT open, high, low, close, volume, open_interest, session_class,
-                           session_schedule_id, historical_cas_eligibility_status,
-                           exchange_local_date, exchange_local_time, source_raw_sha256
+                    SELECT *
                     FROM canonical_candles
                     WHERE provider = ?
                       AND instrument_key = ?
@@ -368,7 +403,7 @@ class SQLiteCanonicalStore:
                 existing = cur.fetchone()
                 if existing is None:
                     accepted_inserted += 1
-                elif _existing_values_tuple(existing) == candle.canonical_values_tuple():
+                elif not _compare_with_existing(existing, candle):
                     dup_unchanged += 1
                 else:
                     conflicts += 1
@@ -448,9 +483,7 @@ class SQLiteCanonicalStore:
             for offset, candle in enumerate(batch.accepted_candles):
                 cur = conn.execute(
                     """
-                    SELECT open, high, low, close, volume, open_interest, session_class,
-                           session_schedule_id, historical_cas_eligibility_status,
-                           exchange_local_date, exchange_local_time, source_raw_sha256
+                    SELECT *
                     FROM canonical_candles
                     WHERE provider = ?
                       AND instrument_key = ?
@@ -522,13 +555,20 @@ class SQLiteCanonicalStore:
                     accepted_inserted += 1
                     if after_insert_hook is not None:
                         after_insert_hook(offset + 1)
-                elif _existing_values_tuple(existing) == candle.canonical_values_tuple():
-                    dup_unchanged += 1
                 else:
-                    conflicts += 1
-                    quarantine_to_write.append(
-                        self._build_conflict_record(candle, existing_row=existing)
-                    )
+                    changed_fields = _compare_with_existing(existing, candle)
+                    if not changed_fields:
+                        dup_unchanged += 1
+                    else:
+                        conflicts += 1
+                        quarantine_to_write.append(
+                            self._build_conflict_record(
+                                candle,
+                                batch=batch,
+                                existing_row=existing,
+                                changed_fields=changed_fields,
+                            )
+                        )
 
             for q in quarantine_to_write:
                 conn.execute(
@@ -541,9 +581,9 @@ class SQLiteCanonicalStore:
                         session_schedule_id, cas_eligible_status,
                         historical_cas_eligibility_status, corporate_action_adjustment_status,
                         outcome, reason_codes_json, validation_messages_json, raw_payload_json,
-                        ingested_at_utc
+                        ingested_at_utc, source_raw_file_path, source_manifest_file_path
                     ) VALUES (
-                        ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+                        ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
                     )
                     """,
                     (
@@ -570,6 +610,8 @@ class SQLiteCanonicalStore:
                         json.dumps(list(q.validation_messages)),
                         q.raw_payload_json,
                         q.ingested_at_utc,
+                        q.source_raw_file_path,
+                        q.source_manifest_file_path,
                     ),
                 )
 
@@ -720,42 +762,7 @@ class SQLiteCanonicalStore:
                 "ORDER BY instrument_key, bar_start_utc, normalization_version",
                 params,
             )
-            return tuple(
-                CanonicalCandle(
-                    exchange=str(r["exchange"]),
-                    segment=str(r["segment"]),
-                    instrument_key=str(r["instrument_key"]),
-                    trading_symbol=str(r["trading_symbol"]) if r["trading_symbol"] else None,
-                    interval=str(r["interval"]),
-                    bar_start_utc=str(r["bar_start_utc"]),
-                    bar_end_utc=str(r["bar_end_utc"]),
-                    exchange_local_date=str(r["exchange_local_date"]),
-                    exchange_local_time=str(r["exchange_local_time"]),
-                    original_source_timestamp=str(r["original_source_timestamp"]),
-                    open=float(r["open"]),
-                    high=float(r["high"]),
-                    low=float(r["low"]),
-                    close=float(r["close"]),
-                    volume=int(r["volume"]),
-                    open_interest=int(r["open_interest"])
-                    if r["open_interest"] is not None
-                    else None,
-                    session_class=str(r["session_class"]),
-                    session_classification_version=str(r["session_classification_version"]),
-                    session_schedule_id=str(r["session_schedule_id"]),
-                    cas_eligible_status=str(r["cas_eligible_status"]),
-                    historical_cas_eligibility_status=str(r["historical_cas_eligibility_status"]),
-                    provider=str(r["provider"]),
-                    source_raw_sha256=str(r["source_raw_sha256"]),
-                    source_record_index=int(r["source_record_index"]),
-                    ingested_at_utc=str(r["ingested_at_utc"]),
-                    corporate_action_adjustment_status=str(r["corporate_action_adjustment_status"]),
-                    normalization_version=str(r["normalization_version"]),
-                    schema_version=str(r["schema_version"]),
-                    quality_flags=tuple(json.loads(str(r["quality_flags_json"]))),
-                )
-                for r in cur.fetchall()
-            )
+            return tuple(_row_to_canonical_candle(r) for r in cur.fetchall())
         finally:
             conn.close()
 
@@ -835,6 +842,14 @@ class SQLiteCanonicalStore:
                     validation_messages=tuple(json.loads(str(r["validation_messages_json"]))),
                     raw_payload_json=str(r["raw_payload_json"]),
                     ingested_at_utc=str(r["ingested_at_utc"]),
+                    source_raw_file_path=(
+                        str(r["source_raw_file_path"]) if r["source_raw_file_path"] else None
+                    ),
+                    source_manifest_file_path=(
+                        str(r["source_manifest_file_path"])
+                        if r["source_manifest_file_path"]
+                        else None
+                    ),
                 )
                 for r in cur.fetchall()
             )

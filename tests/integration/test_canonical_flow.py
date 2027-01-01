@@ -194,6 +194,66 @@ def test_normalize_cli_refuses_corrupt_raw_file_without_creating_db(tmp_path: Pa
 
 
 @pytest.mark.integration
+def test_normalize_cli_rejects_non_ist_manifest_timezone_without_creating_db(
+    tmp_path: Path,
+) -> None:
+    data_dir = tmp_path / "data"
+    raw_rel = Path("raw/upstox/historical/utc_manifest.json")
+    raw_path = data_dir / raw_rel
+    raw_path.parent.mkdir(parents=True, exist_ok=True)
+    raw_bytes = json.dumps(
+        {
+            "status": "success",
+            "data": {"candles": [["2026-12-07T09:15:00+00:00", 100.0, 101.0, 99.0, 100.5, 500]]},
+        }
+    ).encode("utf-8")
+    raw_path.write_bytes(raw_bytes)
+    manifest_path = data_dir / "manifests" / "utc_hist.json"
+    manifest_path.parent.mkdir(parents=True, exist_ok=True)
+    manifest_path.write_text(
+        json.dumps(
+            {
+                "provider": "upstox",
+                "api_version": "v3",
+                "endpoint_identifier": ENDPOINT_TEMPLATE,
+                "instrument_key": "NSE_EQ|INE002A01018",
+                "symbol": "RELIANCE",
+                "interval": "5m",
+                "from_date": "2026-12-07",
+                "to_date": "2026-12-07",
+                "retrieved_at_utc": "2026-12-31T15:00:00+00:00",
+                "exchange_timezone": "UTC",
+                "record_count": 1,
+                "sha256": hashlib.sha256(raw_bytes).hexdigest(),
+                "schema_version": "1.0",
+                "corporate_action_adjustment_status": "unconfirmed",
+                "provenance": "non-IST manifest fixture",
+                "raw_file_path": str(raw_rel),
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    res = subprocess.run(
+        [
+            sys.executable,
+            str(CLI_SCRIPT),
+            "--manifest",
+            str(manifest_path),
+            "--data-dir",
+            str(data_dir),
+        ],
+        env={"PATH": "/usr/bin:/bin"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 1
+    assert "Asia/Kolkata" in res.stderr
+    assert not (data_dir / "canonical" / "fuzzy_journey.sqlite3").exists()
+
+
+@pytest.mark.integration
 def test_gitignore_blocks_sqlite_and_wal_and_no_market_data_tracked() -> None:
     git_exe = shutil.which("git")
     assert git_exe is not None

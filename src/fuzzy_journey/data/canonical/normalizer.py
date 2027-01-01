@@ -21,6 +21,7 @@ from fuzzy_journey.data.canonical.models import (
     QuarantineRecord,
     RowOutcome,
     SourceManifestRef,
+    diff_canonical_fields,
 )
 from fuzzy_journey.data.instruments.master import (
     InstrumentResolutionError,
@@ -104,7 +105,8 @@ def load_phase1_manifest(
     endpoint_identifier = loaded.get("endpoint_identifier")
     instrument_key = loaded.get("instrument_key")
     interval = loaded.get("interval")
-    exchange_tz = loaded.get("exchange_timezone") or DEFAULT_EXCHANGE_TIMEZONE
+    has_exchange_tz = "exchange_timezone" in loaded
+    raw_exchange_tz = loaded.get("exchange_timezone")
     record_count = loaded.get("record_count")
     raw_file_path = loaded.get("raw_file_path")
     raw_sha256 = loaded.get("sha256")
@@ -128,8 +130,17 @@ def load_phase1_manifest(
 
     if interval != "5m":
         raise RawArtifactVerificationError("Phase 2 supports canonical '5m' manifests only.")
-    if not isinstance(exchange_tz, str) or not exchange_tz.strip():
-        raise RawArtifactVerificationError("Manifest missing non-empty 'exchange_timezone'.")
+    if not has_exchange_tz or not isinstance(raw_exchange_tz, str) or not raw_exchange_tz.strip():
+        raise RawArtifactVerificationError(
+            "Manifest missing or blank 'exchange_timezone' "
+            f"(expected '{DEFAULT_EXCHANGE_TIMEZONE}')."
+        )
+    exchange_tz = raw_exchange_tz.strip()
+    if exchange_tz != DEFAULT_EXCHANGE_TIMEZONE:
+        raise RawArtifactVerificationError(
+            f"Manifest 'exchange_timezone' must be exactly '{DEFAULT_EXCHANGE_TIMEZONE}' "
+            f"(got '{exchange_tz}')."
+        )
     if isinstance(record_count, bool) or not isinstance(record_count, int) or record_count < 0:
         raise RawArtifactVerificationError("Manifest 'record_count' must be a non-negative int.")
     if not isinstance(raw_file_path, str) or not raw_file_path.strip():
@@ -295,7 +306,12 @@ def normalize_raw_artifact(
 
     norm_ver = normalization_version.strip()
     ingest_ts = ingested_at_utc if ingested_at_utc is not None else datetime.now(UTC).isoformat()
-    tz = ZoneInfo(source.exchange_timezone)
+    if source.exchange_timezone != DEFAULT_EXCHANGE_TIMEZONE:
+        raise RawArtifactVerificationError(
+            f"SourceManifestRef 'exchange_timezone' must be '{DEFAULT_EXCHANGE_TIMEZONE}' "
+            f"(got '{source.exchange_timezone}')."
+        )
+    tz = ZoneInfo(DEFAULT_EXCHANGE_TIMEZONE)
     expected_exchange_offset = datetime(2025, 1, 2, 9, 15, tzinfo=tz).utcoffset()
     cal = calendar if calendar is not None else ExchangeCalendar()
     all_holidays = cal.holidays
@@ -388,6 +404,8 @@ def normalize_raw_artifact(
                     validation_messages=("Raw candle row must be an array with at least 6 items.",),
                     raw_payload_json=raw_payload_json,
                     ingested_at_utc=ingest_ts,
+                    source_raw_file_path=source.raw_file_path,
+                    source_manifest_file_path=source.manifest_file_path,
                 )
             )
             continue
@@ -549,6 +567,8 @@ def normalize_raw_artifact(
                     validation_messages=tuple(messages),
                     raw_payload_json=raw_payload_json,
                     ingested_at_utc=ingest_ts,
+                    source_raw_file_path=source.raw_file_path,
+                    source_manifest_file_path=source.manifest_file_path,
                 )
             )
             continue
@@ -601,11 +621,22 @@ def normalize_raw_artifact(
         if len(rows) == 1:
             accepted.append(first)
             continue
-        distinct_vals = {r.canonical_values_tuple() for r in rows}
-        if len(distinct_vals) == 1:
+        first_map = first.replay_equivalence_map()
+        # Within a single raw artifact, two distinct list entries cannot share
+        # source_record_index, so only that field is ignored for in-batch dedup.
+        in_batch_diffs = [
+            diff_canonical_fields(
+                first_map,
+                candidate.replay_equivalence_map(),
+                ignore_fields=("source_record_index",),
+            )
+            for candidate in rows[1:]
+        ]
+        if not any(in_batch_diffs):
             accepted.append(first)
             in_batch_dups_unchanged += len(rows) - 1
         else:
+            changed_fields = sorted({name for diff in in_batch_diffs for name in diff})
             # Conflicting values within the same raw artifact: quarantine ALL colliding rows.
             in_batch_conflicts += len(rows)
             for row in rows:
@@ -633,10 +664,13 @@ def normalize_raw_artifact(
                         reason_codes=("CONFLICTING_DUPLICATE_TIMESTAMP",),
                         validation_messages=(
                             "Multiple rows in the same raw artifact share this bar timestamp "
-                            "with conflicting values; all colliding rows quarantined for review.",
+                            f"with conflicting fields ({', '.join(changed_fields)}); "
+                            "all colliding rows quarantined for review.",
                         ),
                         raw_payload_json=raw_payload_by_index[row.source_record_index],
                         ingested_at_utc=ingest_ts,
+                        source_raw_file_path=source.raw_file_path,
+                        source_manifest_file_path=source.manifest_file_path,
                     )
                 )
 
@@ -772,4 +806,5 @@ def normalize_raw_artifact(
         missing_trading_dates=tuple(missing_trading_dates),
         coverage_status=coverage_status,
         warnings=tuple(warnings),
+        raw_payload_by_index=raw_payload_by_index,
     )
