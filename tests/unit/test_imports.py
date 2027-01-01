@@ -18,6 +18,17 @@ PACKAGE_MODULES = (
     "fuzzy_journey.data.validation",
     "fuzzy_journey.data.ingestion",
     "fuzzy_journey.features",
+    "fuzzy_journey.features.config",
+    "fuzzy_journey.features.models",
+    "fuzzy_journey.features.engine",
+    "fuzzy_journey.features.indicators",
+    "fuzzy_journey.features.indicators.ema",
+    "fuzzy_journey.features.indicators.rsi",
+    "fuzzy_journey.features.indicators.atr",
+    "fuzzy_journey.features.indicators.vwap",
+    "fuzzy_journey.features.indicators.volume",
+    "fuzzy_journey.features.indicators.returns",
+    "fuzzy_journey.features.indicators.volatility",
     "fuzzy_journey.signals",
     "fuzzy_journey.backtest",
     "fuzzy_journey.evaluation",
@@ -26,7 +37,6 @@ PACKAGE_MODULES = (
 )
 
 PLACEHOLDER_MODULES = (
-    "fuzzy_journey.features",
     "fuzzy_journey.signals",
     "fuzzy_journey.backtest",
     "fuzzy_journey.evaluation",
