@@ -670,9 +670,6 @@ def test_replay_equivalence_detects_all_material_metadata_changes(tmp_path: Path
             ),
             ("session_class", replace(base_candle, session_class="closing_auction")),
             ("session_schedule_id", replace(base_candle, session_schedule_id="other_sched_v9")),
-            ("source_raw_sha256", replace(base_candle, source_raw_sha256="a" * 64)),
-            ("source_record_index", replace(base_candle, source_record_index=7)),
-            ("trading_symbol", replace(base_candle, trading_symbol="OTHER")),
             ("schema_version", replace(base_candle, schema_version="9.9")),
             ("close", replace(base_candle, close=106.0)),
         ]
@@ -699,6 +696,34 @@ def test_replay_equivalence_detects_all_material_metadata_changes(tmp_path: Path
             assert current[0].close == 105.0
             assert current[0].cas_eligible_status == "eligible"
             assert current[0].quality_flags == ()
+
+        # 4. Provenance-only differences are not market-data conflicts.
+        provenance_cases = [
+            ("source_raw_sha256", replace(base_candle, source_raw_sha256="b" * 64)),
+            ("source_record_index", replace(base_candle, source_record_index=7)),
+            ("trading_symbol", replace(base_candle, trading_symbol="OTHER")),
+            (
+                "original_source_timestamp",
+                replace(base_candle, original_source_timestamp="2026-12-07T03:45:00Z"),
+            ),
+        ]
+        for field_name, mutated in provenance_cases:
+            mutated_src = replace(src, raw_sha256=mutated.source_raw_sha256)
+            raw_payload = dict(base_batch.raw_payload_by_index)
+            raw_payload[mutated.source_record_index] = base_batch.raw_payload_by_index[0]
+            provenance_batch = NormalizationBatch(
+                **{
+                    **base_batch.__dict__,
+                    "source": mutated_src,
+                    "accepted_candles": (mutated,),
+                    "raw_payload_by_index": raw_payload,
+                }
+            )
+            dry = store.ingest_batch(provenance_batch, dry_run=True)
+            real = store.ingest_batch(provenance_batch)
+            assert dry.duplicate_unchanged == 1, f"dry_run treated {field_name} as market data"
+            assert real.duplicate_unchanged == 1, f"ingest treated {field_name} as market data"
+            assert real.source_conflicts == 0, f"false conflict on {field_name}"
 
 
 @pytest.mark.unit
