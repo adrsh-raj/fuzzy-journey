@@ -6,7 +6,8 @@
 - **Phase 1 (Data-Source and Instrument Foundation):** Completed and merged into `main` via PR #3 (`8fa9ab5fcef06249f7ab8aaec72c9932bc26b34a`).
 - **Phase 2 (Canonical Data Pipeline):** Completed and merged into `main` via PR #4 (`8737a5219521bb009772d85a7bc4a46d78295460`; local SQLite via `CanonicalStore`).
 - **Phase 3 / 3.1 (Technical Feature Engine & Data-Truth Hardening):** Feature work and audit remediation are in open Draft PRs #5 and #8. PR #8 (`fix/e2e-audit-hardening`) is unmerged; exact-head CI, review, and evidence-dependent gates remain outstanding.
-- **Proposed Phase 3.5 (Issue #7) & Phases 4–8:** Not authorized / not started; require separate owner authorization.
+- **Issue #7 data-truth scope:** A bounded remediation tranche (F5, F6, F8, F9, F10, F12) is included in Draft PR #8; this is not a broad Phase 3.5 authorization. F7 remains evidence-blocked.
+- **Phases 4–8:** Not authorized / not started; require separate owner authorization.
 
 ## Implemented in Phase 1
 
@@ -63,7 +64,7 @@ The following audit findings now have an implementation tranche in `fix/e2e-audi
 - **F7 — corporate-action price adjustment:** remains `unconfirmed`. Corporate-action event dates alone do not establish how Upstox applies adjustments to historical candle series. No price adjustment is guessed or applied until the provider's semantics are independently established and reconciled against known split/bonus ex-dates.
 - Multi-year historical backfill and data-completeness validation.
 - Point-in-time historical universe reconstruction from archived instrument masters.
-- A complete official NSE holiday/special-session calendar source, including special-session timings where the exchange has not yet specified them.
+- A complete official NSE holiday/special-session calendar source. `configs/nse_equity_calendar_2027_partial.json` captures the official 2027 regular holiday dates, but deliberately sets `calendar_complete: false`; the 29 October Muhurat session remains blocked until NSE publishes its timings.
 - Tick-size unit interpretation; the provider field is validated as positive and finite but not converted or assumed to be a currency amount.
 - Stronger manifest authenticity (for example, a pinned signing key or independently protected attestation). A manifest and its sidecar can both be replaced by an actor who controls both.
 - No signal engine, BUY/SELL recommendations, ML/deep-learning/RL prediction, backtesting engine, paper trading, human-review workflow, live order placement, or public/multi-user market-data display is included. Later phases remain separate authorization gates.
@@ -79,7 +80,7 @@ The following audit findings now have an implementation tranche in `fix/e2e-audi
 - **Timestamp bar-convention:** All session schedules assume 5-minute bar-start timestamps in `Asia/Kolkata` (`09:15–15:25` for non-CAS and post-`2026-12-07` CAS continuous; `09:15–15:10` for pre-`2026-12-07` CAS continuous; `15:15–15:30` legacy CAS; `15:30–15:35` revised CAS).
 - **Descending provider ordering:** When Upstox returns candles newest-first, raw bytes remain untouched verbatim while a sorted copy is validated with `received_order="descending"` and `sorted_for_validation=True` recorded explicitly.
 - **Direct `--instrument-key` fetch latency:** Triggers a fresh BOD instrument master fetch unless a pre-fetched catalog is passed via the Python API.
-- **Reviewable outlier heuristic:** `DEFAULT_OUTLIER_MAX_BAR_RANGE_PCT = 0.20` flags bars with `HIGH_INTRABAR_RANGE_OUTLIER` for review and never discards data; changing the threshold under the same `normalization_version` produces `source_conflict` under the full 28-field replay-equivalence contract rather than silently leaving old flags unchanged.
+- **Reviewable outlier heuristic:** `DEFAULT_OUTLIER_MAX_BAR_RANGE_PCT = 0.20` flags bars with `HIGH_INTRABAR_RANGE_OUTLIER` for review and never discards data; changing the threshold under the same `normalization_version` produces `source_conflict` under the canonical material-field replay-equivalence contract rather than silently leaving old flags unchanged; source-delivery provenance fields are tracked separately.
 - **Quarantine `raw_payload_json` vs. authoritative raw bytes:** `raw_payload_json` stores a deterministic JSON re-serialization of the complete parsed source row (including extra provider fields and parsed JSON types), not guaranteed byte-for-byte identical whitespace/numeric token text to the raw file; retrieve the authoritative bytes from `source_raw_file_path` after verifying `source_raw_sha256` and selecting `source_record_index`.
 - **Single-exchange timezone pinning:** Phase 2 manifests must declare `exchange_timezone == "Asia/Kolkata"`; non-NSE manifest timezones (`UTC`, `Asia/Dubai`, blank, missing, or malformed) are refused before normalization or DB writes.
 - **Python 3.12:** NOT VERIFIED (only Python `3.11` is pinned and tested).
