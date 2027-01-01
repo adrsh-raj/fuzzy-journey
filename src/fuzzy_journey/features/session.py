@@ -7,7 +7,7 @@ classification rules.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, time, timedelta
 from types import MappingProxyType
@@ -86,6 +86,28 @@ _EXPECTED_ELIGIBILITY_BY_SCHEDULE_ID: Mapping[str, str] = MappingProxyType(
 )
 
 
+_RESERVED_SCHEDULE_IDS: frozenset[str] = frozenset(_BUILTIN_REGULAR_SCHEDULES) | {
+    "special_session_override_v2"
+}
+
+
+def _require_date_only(value: object, name: str) -> date:
+    if not isinstance(value, date) or isinstance(value, datetime):
+        raise TypeError(f"{name} must be datetime.date, not {type(value).__name__} ({value!r}).")
+    return value
+
+
+def _freeze_date_set(values: object, name: str) -> frozenset[date]:
+    if isinstance(values, (str, bytes, bytearray, Mapping)) or not isinstance(values, Collection):
+        raise TypeError(
+            f"{name} must be a collection of datetime.date objects (got {type(values).__name__})."
+        )
+    copied: set[date] = set()
+    for idx, item in enumerate(values):
+        copied.add(_require_date_only(item, f"{name}[{idx}]"))
+    return frozenset(copied)
+
+
 def _validate_special_bounds(day: date, start: object, end: object, label: str) -> None:
     if not isinstance(start, time) or not isinstance(end, time):
         raise TypeError(f"{label} bounds for {day.isoformat()} must be datetime.time instances.")
@@ -114,11 +136,31 @@ def _freeze_calendar(calendar: ExchangeCalendar | None) -> ExchangeCalendar | No
         raise TypeError(
             f"calendar must be ExchangeCalendar | None (got {type(calendar).__name__})."
         )
+    # R13: Never coerce truthy strings/ints (e.g. "false", 1) into calendar authority.
+    if not isinstance(calendar.calendar_complete, bool):
+        raise TypeError(
+            "calendar.calendar_complete must be a bool "
+            f"(got {type(calendar.calendar_complete).__name__}: {calendar.calendar_complete!r})."
+        )
+    frozen_holidays = _freeze_date_set(calendar.holidays, "calendar.holidays")
+    frozen_known = (
+        _freeze_date_set(calendar.known_trading_dates, "calendar.known_trading_dates")
+        if calendar.known_trading_dates is not None
+        else None
+    )
+    if not isinstance(calendar.special_sessions, Mapping):
+        raise TypeError(
+            "calendar.special_sessions must be a mapping of date to (start, end) "
+            f"(got {type(calendar.special_sessions).__name__})."
+        )
     copied_special: dict[date, tuple[time, time]] = {}
     for day, bounds in calendar.special_sessions.items():
-        if not isinstance(day, date) or isinstance(day, datetime):
-            raise TypeError(f"calendar.special_sessions key must be datetime.date (got {day!r}).")
-        if len(bounds) != 2:
+        _require_date_only(day, "calendar.special_sessions key")
+        if (
+            isinstance(bounds, (str, bytes, bytearray))
+            or not isinstance(bounds, Sequence)
+            or len(bounds) != 2
+        ):
             raise ValueError(
                 f"calendar.special_sessions[{day.isoformat()}] must be a (start, end) pair."
             )
@@ -126,14 +168,10 @@ def _freeze_calendar(calendar: ExchangeCalendar | None) -> ExchangeCalendar | No
         _validate_special_bounds(day, start, end, "calendar.special_sessions")
         copied_special[day] = (start, end)
     return ExchangeCalendar(
-        holidays=frozenset(calendar.holidays),
-        known_trading_dates=(
-            frozenset(calendar.known_trading_dates)
-            if calendar.known_trading_dates is not None
-            else None
-        ),
+        holidays=frozen_holidays,
+        known_trading_dates=frozen_known,
         special_sessions=MappingProxyType(copied_special),
-        calendar_complete=bool(calendar.calendar_complete),
+        calendar_complete=calendar.calendar_complete,
     )
 
 
@@ -167,6 +205,10 @@ class SessionContext:
         frozen_cal = _freeze_calendar(self.calendar)
         object.__setattr__(self, "calendar", frozen_cal)
 
+        if self.expected_from_date is not None:
+            _require_date_only(self.expected_from_date, "expected_from_date")
+        if self.expected_to_date is not None:
+            _require_date_only(self.expected_to_date, "expected_to_date")
         if (
             self.expected_from_date is not None
             and self.expected_to_date is not None
@@ -194,46 +236,107 @@ class SessionContext:
             raise TypeError(
                 f"cas_eligible must be bool | None (got {type(self.cas_eligible).__name__})."
             )
+        if self.cas_eligible_as_of_date is not None:
+            _require_date_only(self.cas_eligible_as_of_date, "cas_eligible_as_of_date")
+        if not isinstance(self.historical_cas_eligibility_confirmed, bool):
+            raise TypeError(
+                "historical_cas_eligibility_confirmed must be a bool "
+                f"(got {type(self.historical_cas_eligibility_confirmed).__name__}: "
+                f"{self.historical_cas_eligibility_confirmed!r})."
+            )
 
+        if not isinstance(self.special_schedules, Mapping):
+            raise TypeError(
+                "special_schedules must be a mapping "
+                f"(got {type(self.special_schedules).__name__})."
+            )
         copied_special: dict[date, SessionSchedule] = {}
         for day, sched in self.special_schedules.items():
-            if not isinstance(day, date) or isinstance(day, datetime):
-                raise TypeError(f"special_schedules key must be datetime.date (got {day!r}).")
+            _require_date_only(day, "special_schedules key")
             if not isinstance(sched, SessionSchedule):
                 raise TypeError(
                     f"special_schedules value must be SessionSchedule (got {type(sched).__name__})."
+                )
+            if not isinstance(sched.schedule_id, str) or not isinstance(sched.version, str):
+                raise TypeError(
+                    f"special_schedules entry for {day.isoformat()} requires string "
+                    "schedule_id and version."
                 )
             if not sched.schedule_id.strip() or not sched.version.strip():
                 raise ValueError(
                     f"special_schedules entry for {day.isoformat()} requires non-empty "
                     "schedule_id and version."
                 )
-            if sched.effective_from is not None and day < sched.effective_from:
+            if (
+                sched.schedule_id != sched.schedule_id.strip()
+                or sched.version != sched.version.strip()
+            ):
                 raise ValueError(
-                    f"special schedule '{sched.schedule_id}' effective_from "
-                    f"({sched.effective_from.isoformat()}) is after key {day.isoformat()}."
+                    f"special_schedules entry for {day.isoformat()} must not have leading or "
+                    f"trailing whitespace in schedule_id/version "
+                    f"({sched.schedule_id!r}, {sched.version!r})."
                 )
-            if sched.effective_to is not None and day > sched.effective_to:
+            # R12: Block reserved built-in schedule IDs so custom schedules cannot bypass R2.
+            if sched.schedule_id in _RESERVED_SCHEDULE_IDS:
                 raise ValueError(
-                    f"special schedule '{sched.schedule_id}' effective_to "
-                    f"({sched.effective_to.isoformat()}) is before key {day.isoformat()}."
+                    f"special_schedules cannot reuse reserved built-in schedule_id "
+                    f"{sched.schedule_id!r} for {day.isoformat()}."
                 )
+            if sched.effective_from is not None:
+                _require_date_only(sched.effective_from, "effective_from")
+                if day < sched.effective_from:
+                    raise ValueError(
+                        f"special schedule '{sched.schedule_id}' effective_from "
+                        f"({sched.effective_from.isoformat()}) is after key {day.isoformat()}."
+                    )
+            if sched.effective_to is not None:
+                _require_date_only(sched.effective_to, "effective_to")
+                if day > sched.effective_to:
+                    raise ValueError(
+                        f"special schedule '{sched.schedule_id}' effective_to "
+                        f"({sched.effective_to.isoformat()}) is before key {day.isoformat()}."
+                    )
             _validate_special_bounds(
                 day,
                 sched.continuous_start,
                 sched.continuous_end,
                 f"special schedule '{sched.schedule_id}'",
             )
+            if frozen_cal is not None and day in frozen_cal.special_sessions:
+                cal_bounds = frozen_cal.special_sessions[day]
+                if (sched.continuous_start, sched.continuous_end) != cal_bounds:
+                    raise ValueError(
+                        f"special schedule '{sched.schedule_id}' bounds "
+                        f"({sched.continuous_start.isoformat()}-"
+                        f"{sched.continuous_end.isoformat()}) conflicts with "
+                        f"calendar.special_sessions for {day.isoformat()}."
+                    )
             copied_special[day] = sched
         object.__setattr__(self, "special_schedules", MappingProxyType(copied_special))
 
+        if not isinstance(self.quarantined_slots_by_date, Mapping):
+            raise TypeError(
+                "quarantined_slots_by_date must be a mapping "
+                f"(got {type(self.quarantined_slots_by_date).__name__})."
+            )
         copied_q: dict[date, tuple[str, ...]] = {}
         for day, slots in self.quarantined_slots_by_date.items():
-            if not isinstance(day, date) or isinstance(day, datetime):
+            _require_date_only(day, "quarantined_slots_by_date key")
+            raw_slots: object = slots
+            if isinstance(raw_slots, (str, bytes, bytearray)) or not isinstance(
+                raw_slots, Sequence
+            ):
                 raise TypeError(
-                    f"quarantined_slots_by_date key must be datetime.date (got {day!r})."
+                    f"quarantined_slots_by_date[{day.isoformat()}] must be a sequence of str "
+                    f"(got {type(raw_slots).__name__})."
                 )
-            copied_q[day] = tuple(sorted(set(slots)))
+            for idx, slot in enumerate(raw_slots):
+                if not isinstance(slot, str):
+                    raise TypeError(
+                        f"quarantined_slots_by_date[{day.isoformat()}][{idx}] must be str "
+                        f"(got {type(slot).__name__})."
+                    )
+            copied_q[day] = tuple(sorted(set(raw_slots)))
         object.__setattr__(self, "quarantined_slots_by_date", MappingProxyType(copied_q))
 
     @property
@@ -282,6 +385,30 @@ def _resolve_expected_schedule_and_status(
     return resolved.schedule, resolved.eligibility_status
 
 
+def _reconcile_cas_eligibility(
+    candle: CanonicalCandle,
+    index: int,
+    expected_elig: str,
+    schedule_id: str,
+) -> None:
+    if candle.historical_cas_eligibility_status != expected_elig:
+        raise FeatureInputError(
+            f"Record {index}: schedule {schedule_id!r} requires "
+            f"historical_cas_eligibility_status={expected_elig!r} "
+            f"(got {candle.historical_cas_eligibility_status!r})."
+        )
+    if expected_elig == "CONFIRMED_ELIGIBLE" and candle.cas_eligible_status != "eligible":
+        raise FeatureInputError(
+            f"Record {index}: confirmed CAS schedule {schedule_id!r} requires "
+            f"cas_eligible_status='eligible' (got {candle.cas_eligible_status!r})."
+        )
+    if expected_elig == "CONFIRMED_NOT_ELIGIBLE" and candle.cas_eligible_status != "not_eligible":
+        raise FeatureInputError(
+            f"Record {index}: confirmed non-CAS schedule {schedule_id!r} requires "
+            f"cas_eligible_status='not_eligible' (got {candle.cas_eligible_status!r})."
+        )
+
+
 def validate_grid_and_session(
     candle: CanonicalCandle,
     index: int,
@@ -307,6 +434,12 @@ def validate_grid_and_session(
     # 1. Explicit versioned special-session schedule in SessionContext.
     if ctx is not None and bar_date in ctx.special_schedules:
         special = ctx.special_schedules[bar_date]
+        # R12: Defense-in-depth even if SessionContext was mutated post-init.
+        if special.schedule_id.strip() in _RESERVED_SCHEDULE_IDS:
+            raise FeatureInputError(
+                f"Record {index}: special_schedules entry for {bar_date.isoformat()} cannot "
+                f"reuse reserved built-in schedule_id {special.schedule_id!r}."
+            )
         if candle.session_classification_version != special.version:
             raise FeatureInputError(
                 f"Record {index}: session_classification_version "
@@ -346,6 +479,23 @@ def validate_grid_and_session(
                 f"Record {index}: session_schedule_id {candle.session_schedule_id!r} does not "
                 f"match expected {schedule.schedule_id!r} for special session "
                 f"{bar_date.isoformat()}."
+            )
+        # H-E: Reconcile CAS eligibility when SessionContext declares CAS metadata,
+        # and always reject internally contradictory confirmed CAS status pairs.
+        if (
+            ctx.cas_eligible is not None
+            or ctx.cas_eligible_as_of_date is not None
+            or ctx.historical_cas_eligibility_confirmed
+        ):
+            _reconcile_cas_eligibility(
+                candle, index, resolved.eligibility_status, schedule.schedule_id
+            )
+        elif candle.historical_cas_eligibility_status in {
+            "CONFIRMED_ELIGIBLE",
+            "CONFIRMED_NOT_ELIGIBLE",
+        }:
+            _reconcile_cas_eligibility(
+                candle, index, candle.historical_cas_eligibility_status, schedule.schedule_id
             )
         if classify_bar_time(bar_time, schedule) != SESSION_CLASS_CONTINUOUS:
             raise FeatureInputError(
@@ -406,22 +556,7 @@ def validate_grid_and_session(
 
     # R2: Reconcile built-in schedule ID with date-specific historical CAS eligibility evidence.
     expected_elig = _EXPECTED_ELIGIBILITY_BY_SCHEDULE_ID[builtin.schedule_id]
-    if candle.historical_cas_eligibility_status != expected_elig:
-        raise FeatureInputError(
-            f"Record {index}: schedule {builtin.schedule_id!r} requires "
-            f"historical_cas_eligibility_status={expected_elig!r} "
-            f"(got {candle.historical_cas_eligibility_status!r})."
-        )
-    if expected_elig == "CONFIRMED_ELIGIBLE" and candle.cas_eligible_status != "eligible":
-        raise FeatureInputError(
-            f"Record {index}: confirmed CAS schedule {builtin.schedule_id!r} requires "
-            f"cas_eligible_status='eligible' (got {candle.cas_eligible_status!r})."
-        )
-    if expected_elig == "CONFIRMED_NOT_ELIGIBLE" and candle.cas_eligible_status != "not_eligible":
-        raise FeatureInputError(
-            f"Record {index}: confirmed non-CAS schedule {builtin.schedule_id!r} requires "
-            f"cas_eligible_status='not_eligible' (got {candle.cas_eligible_status!r})."
-        )
+    _reconcile_cas_eligibility(candle, index, expected_elig, builtin.schedule_id)
 
     if ctx is not None and (
         ctx.cas_eligible is not None

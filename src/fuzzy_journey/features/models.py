@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from types import MappingProxyType
-from typing import Literal
+from typing import Literal, TypeVar
 
 from fuzzy_journey.features.config import (
     BURN_IN_POLICY_VERSION,
@@ -39,6 +39,24 @@ VwapCompletenessSoFar = Literal["COMPLETE_SO_FAR", "PARTIAL_SO_FAR"]
 CompletenessBoundaryMode = Literal["AS_OF_UTC", "DECLARED_HISTORICAL_COMPLETE", "UNSPECIFIED"]
 
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+_T = TypeVar("_T")
+
+
+def _copy_typed_tuple(value: object, element_type: type[_T], name: str) -> tuple[_T, ...]:
+    """Defensively copy a non-string sequence of ``element_type`` into an immutable tuple."""
+    if isinstance(value, (str, bytes, bytearray)) or not isinstance(value, Sequence):
+        raise TypeError(
+            f"{name} must be a tuple or sequence of {element_type.__name__} "
+            f"(got {type(value).__name__})."
+        )
+    copied: list[_T] = []
+    for idx, item in enumerate(value):
+        if not isinstance(item, element_type):
+            raise TypeError(
+                f"{name}[{idx}] must be {element_type.__name__} (got {type(item).__name__})."
+            )
+        copied.append(item)
+    return tuple(copied)
 
 
 def _require_sha256_hex(value: object, name: str) -> str:
@@ -116,6 +134,20 @@ class SessionCompleteness:
     quarantined_or_unclassified_slots: tuple[str, ...]
     status: str
 
+    def __post_init__(self) -> None:
+        if self.expected_slot_count is not None:
+            _require_non_negative_int(self.expected_slot_count, "expected_slot_count")
+        _require_non_negative_int(self.observed_slot_count, "observed_slot_count")
+        for field_name in (
+            "missing_opening_slots",
+            "missing_interior_slots",
+            "missing_closing_slots",
+            "future_pending_slots",
+            "quarantined_or_unclassified_slots",
+        ):
+            frozen = _copy_typed_tuple(getattr(self, field_name), str, field_name)
+            object.__setattr__(self, field_name, frozen)
+
     def to_dict(self) -> dict[str, object]:
         """Serialize to a deterministic JSON-compatible dictionary."""
         return {
@@ -145,6 +177,18 @@ class SessionCompletenessReport:
     session_complete_as_of_utc: str | None
     missing_trading_dates: tuple[str, ...]
     sessions: tuple[SessionCompleteness, ...]
+
+    def __post_init__(self) -> None:
+        object.__setattr__(
+            self,
+            "missing_trading_dates",
+            _copy_typed_tuple(self.missing_trading_dates, str, "missing_trading_dates"),
+        )
+        object.__setattr__(
+            self,
+            "sessions",
+            _copy_typed_tuple(self.sessions, SessionCompleteness, "sessions"),
+        )
 
     def to_dict(self) -> dict[str, object]:
         """Serialize to a deterministic JSON-compatible dictionary."""
@@ -313,8 +357,12 @@ class FeatureRecord:
             "log_returns",
             _freeze_int_float_mapping(self.log_returns, "log_returns"),
         )
-        object.__setattr__(self, "input_quality_flags", tuple(self.input_quality_flags))
-        object.__setattr__(self, "warnings", tuple(self.warnings))
+        object.__setattr__(
+            self,
+            "input_quality_flags",
+            _copy_typed_tuple(self.input_quality_flags, str, "input_quality_flags"),
+        )
+        object.__setattr__(self, "warnings", _copy_typed_tuple(self.warnings, str, "warnings"))
 
     def to_dict(self) -> dict[str, object]:
         """Serialize to a deterministic JSON-compatible dictionary."""
@@ -444,11 +492,13 @@ class FeatureBatchSummary:
             raise ValueError(
                 f"output_count ({self.output_count}) must equal input_count ({self.input_count})."
             )
+        frozen_gaps = _copy_typed_tuple(self.intraday_gaps, IntradayGap, "intraday_gaps")
+        object.__setattr__(self, "intraday_gaps", frozen_gaps)
         _require_non_negative_int(self.intraday_gap_count, "intraday_gap_count")
-        if self.intraday_gap_count != len(self.intraday_gaps):
+        if self.intraday_gap_count != len(frozen_gaps):
             raise ValueError(
                 f"intraday_gap_count ({self.intraday_gap_count}) must equal "
-                f"len(intraday_gaps) ({len(self.intraday_gaps)})."
+                f"len(intraday_gaps) ({len(frozen_gaps)})."
             )
         if self.calendar_validation_status != self.session_completeness.calendar_validation_status:
             raise ValueError(
@@ -456,7 +506,7 @@ class FeatureBatchSummary:
                 "session_completeness.calendar_validation_status "
                 f"({self.session_completeness.calendar_validation_status!r})."
             )
-        object.__setattr__(self, "warnings", tuple(self.warnings))
+        object.__setattr__(self, "warnings", _copy_typed_tuple(self.warnings, str, "warnings"))
 
     def to_dict(self) -> dict[str, object]:
         """Serialize to a deterministic JSON-compatible dictionary."""
@@ -488,3 +538,14 @@ class FeatureBatchResult:
 
     records: tuple[FeatureRecord, ...]
     summary: FeatureBatchSummary
+
+    def __post_init__(self) -> None:
+        object.__setattr__(
+            self,
+            "records",
+            _copy_typed_tuple(self.records, FeatureRecord, "records"),
+        )
+        if not isinstance(self.summary, FeatureBatchSummary):
+            raise TypeError(
+                f"summary must be FeatureBatchSummary (got {type(self.summary).__name__})."
+            )
