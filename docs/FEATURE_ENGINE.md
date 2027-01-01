@@ -2,8 +2,8 @@
 
 Phase 3 / 3.1 deterministic, strictly causal, atomic, pure-Python technical feature engine for NSE cash-equity 5-minute canonical candles.
 
-- **Schema version:** `FEATURE_SCHEMA_VERSION = "1.2"` (code-controlled constant)
-- **Engine version:** `FEATURE_ENGINE_VERSION = "1.2"` (code-controlled constant)
+- **Schema version:** `FEATURE_SCHEMA_VERSION = "1.3"` (code-controlled constant)
+- **Engine version:** `FEATURE_ENGINE_VERSION = "1.3"` (code-controlled constant)
 - **Config-hash version:** `CONFIG_HASH_VERSION = "1.1"`
 - **Burn-in policy version:** `BURN_IN_POLICY_VERSION = "1.1"`
 - **Series-digest version:** `SERIES_DIGEST_VERSION = "1.0"`
@@ -152,7 +152,8 @@ Unannualized sample std dev (`ddof=1`) over the latest `20` one-bar log returns 
 `FeatureRecord` exposes both total and decomposed descriptive measurements: `atr` / `atr_intraday`, `realized_volatility` / `realized_volatility_intraday`, plus `overnight_gap_return` and `intraday_bar_log_return`. These remain measurements only; no signal or trading recommendation is produced.
 - `ema_alignment` `(9, 20, 50)`: `"UP"`, `"DOWN"`, or `"MIXED"` (`None` until bar 50).
 - `atr_normalized_ema_spread` `(9, 20)`: `(EMA9 - EMA20) / ATR14` (`None` if missing or `ATR14 == 0.0`).
-- `volatility_regime`: compares current realized volatility against strictly **preceding** `60` valid observations using exact integer nearest-rank percentiles `rank = (p * n + 99) // 100` (`< p25` → `"LOW"`, `> p75` → `"HIGH"`, else `"NORMAL"`; first valid at bar 81).
+- `volatility_regime`: compares current total realized volatility against strictly **preceding** `60` valid total-volatility observations using exact integer nearest-rank percentiles `rank = (p * n + 99) // 100` (`< p25` → `"LOW"`, `> p75` → `"HIGH"`, else `"NORMAL"`; first valid at bar 81).
+- `volatility_regime_intraday`: applies the same thresholds and prior-only rule to `realized_volatility_intraday`. It remains `None` until the intraday volatility window and prior-regime lookback are populated; the first bar of each session is excluded from intraday returns, so overnight gaps cannot enter this regime history.
 
 ---
 

@@ -6,8 +6,9 @@ AI-assisted NSE cash-equity trading intelligence research platform.
 > - **Phase 0 (Repository Foundation):** Completed and merged into `main` via PR #1 (`ed5d0d8`).  
 > - **Phase 1 (Data-Source and Instrument Foundation):** Completed and merged into `main` via PR #3 (`8fa9ab5fcef06249f7ab8aaec72c9932bc26b34a`).  
 > - **Phase 2 (Canonical Data Pipeline):** Completed and merged into `main` (`8737a5219521bb009772d85a7bc4a46d78295460`, PR #4; local SQLite behind `CanonicalStore`).  
-> - **Phase 3 / 3.1 (Technical Feature Engine & Integrity Remediation):** In progress on `feat/phase-3-technical-feature-engine` (Draft PR #5; Issue #6 F1–F4, F11 pending independent review).  
-> - **Proposed Phase 3.5 (Issue #7) & Phases 4–8:** Not authorized / not started (Issue #7 proposes a Data Truth gate and Phase 4/5 reordering pending owner approval).  
+> - **Phase 3 / 3.1 (Technical Feature Engine & Integrity Remediation):** Completed and merged into `main` via PR #5 (`d82563ad`); Issue #6 closed.  
+> - **Audit remediation (PR #8):** Open Draft on `fix/e2e-audit-hardening`; not merged and not approved for downstream research.  
+> - **Phase 3.5 and Phases 4–8:** Not authorized / not started; evidence-dependent data-truth gates remain open.
 >
 > Research only. **No live order execution, trading signals, backtesting, ML models, or deployed PostgreSQL server exist in this repository.** [`ARCHITECTURE.md`](ARCHITECTURE.md) is the architecture authority.
 

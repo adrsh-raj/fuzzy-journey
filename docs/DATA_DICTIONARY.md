@@ -27,7 +27,7 @@ Parsed from official Upstox `NSE.json.gz` (or `complete.json.gz`) filtered to `e
 | `exchange` | string | Yes | Always `"NSE"` |
 | `segment` | string | Yes | Always `"NSE_EQ"` |
 | `instrument_type` | string | Yes | Always `"EQ"` |
-| `tick_size` | float \| null | No | Minimum price increment when present |
+| `tick_size` | float \| null | No | Raw provider value; unit semantics are not independently verified. Do not use for tick rounding until confirmed against authoritative Upstox documentation. |
 | `lot_size` | int \| null | No | Minimum lot size when present |
 | `exchange_token` | string \| null | No | Descriptive metadata only; **never** used as permanent identity |
 | `source` | string | Yes | Official Upstox download URL |

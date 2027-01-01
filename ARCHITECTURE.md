@@ -1,6 +1,6 @@
 # Fuzzy Journey — AI-Assisted Equity Trading Intelligence
 
-**Status:** Phase 0, 1, and 2 are merged. Phase 3 feature work remains in Draft PR #5; data-truth and integrity remediation is in Draft PR #8 (`fix/e2e-audit-hardening`). PR #8 is not merged; exact-head CI and independent review gates remain mandatory.  
+**Status:** Phases 0, 1, 2, and 3 / 3.1 are merged into `main` (Phase 3 / 3.1 via PR #5, `d82563ad`). The data-truth and integrity remediation tranche is in Draft PR #8 (`fix/e2e-audit-hardening`); it is not merged and remains subject to exact-head CI, independent review, and evidence-dependent gates.  
 **Market:** Indian NSE cash equities  
 **Primary timeframe:** 5-minute bars  
 **Initial mode:** Research, backtesting, and paper trading only  
@@ -153,12 +153,12 @@ Adapt to the actual implementation only after documenting the chosen stack.
 
 ### Phase 3 — Technical feature engine (including Phase 3.1 integrity remediation)
 
-**Status:** In progress on `feat/phase-3-technical-feature-engine` (Draft PR #5 pending independent review). **Phase 3.1** (Issue #6: F1, F2, F3, F4, F11) authorized by owner on 2027-01-01.
+**Status:** Phase 3 / 3.1 completed and merged into `main` via PR #5 (`d82563ad`). **Phase 3.1** (Issue #6: F1, F2, F3, F4, F11) was authorized by owner on 2027-01-01. Draft PR #8 contains a separate data-truth remediation tranche and remains unmerged.
 - Implement EMA, RSI, ATR, session VWAP proxy (`session_vwap_proxy`, OHLCV-derived), rolling volume, returns, realized volatility, and descriptive trend/regime descriptors in pure Python under `src/fuzzy_journey/features/` (no Pandas/NumPy/TA-Lib, no SQLite coupling).
 - Define warm-up behavior, null handling, session reset rules (`exchange_local_date` for `session_vwap_proxy` only; cross-session continuity for all other indicators), and exact formulas in `docs/FEATURE_ENGINE.md`.
 - Accept continuous-session `CanonicalCandle` records only; propagate quality flags and `corporate_action_adjustment_status="unconfirmed"` warnings; enforce `available_at_utc == bar_end_utc` and IST local date/time match.
 - Phase 3.1 additions: canonical rolling `series_input_digest` and explicit minimum burn-in policy (default `250` bars) (F1); 5-minute IST bar-grid alignment and versioned `SessionContext`/Phase 2 schedule validation (F2); expected-slot session completeness including opening/interior/closing gaps, missing sessions, in-progress boundaries, and causal partial-VWAP visibility (F3); code-controlled engine/schema version provenance and canonical SHA-256 `config_hash` (F4); compute-then-commit atomic `FeatureEngine.step()` with non-finite overflow guards (F11).
-- Draft PR #8 remediation adds immutable content-addressed raw artifacts, manifest SHA-256 sidecars, retrieval-watermark quarantine, provenance-separated canonical observation replay, SQLite `canonical_observations`, stricter provider/calendar/instrument validation, calendar/CAS CLI inputs, and regression tests. It also adds overnight-gap return, intraday-only ATR/realized volatility, and prior-session same-slot volume features (F5, F6, F8, F9, F10, F12). F7 corporate-action adjustment remains unconfirmed and is not guessed.
+- Draft PR #8 remediation adds immutable content-addressed raw artifacts, manifest SHA-256 sidecars, retrieval-watermark quarantine, provenance-separated canonical observation replay, SQLite `canonical_observations`, stricter provider/calendar/instrument validation, calendar/CAS CLI inputs, and regression tests. It also adds overnight-gap return, intraday-only ATR/realized volatility, and prior-session same-slot volume features, including an intraday-only volatility regime (F5, F6, F8, F9, F10, F12). F7 corporate-action adjustment remains unconfirmed and is not guessed.
 - Features must use only data available at or before the completed bar (`bar_end_utc`).
 - Unit-test against independent hand-calculated fixtures, automated future-mutation/append no-lookahead tests, F1–F4/F11 regression tests, and SQLite integration tests.
 
@@ -245,4 +245,4 @@ If a check cannot be run, report it as NOT RUN; never claim it passed. Do not st
 
 ## 9. Immediate next action
 
-**Phase 0, Phase 1, and Phase 2 are completed and merged. Phase 3 feature work remains unmerged in Draft PR #5; PR #8 contains the audit remediation tranche and remains Draft/unmerged pending exact-head CI and independent review.** Do not begin Phase 4 signals, Phase 5 backtesting, ML training, paper trading, human-review workflows, PostgreSQL server deployment, or live order execution without separate explicit owner authorization.
+**Phases 0–3.1 are completed and merged into `main` (Phase 3 / 3.1 via PR #5, `d82563ad`). PR #8 contains a separate audit-remediation tranche and remains Draft/unmerged pending exact-head CI, independent review, and resolution or explicit acceptance of evidence-dependent gates.** Do not begin Phase 4 signals, Phase 5 backtesting, ML training, paper trading, human-review workflows, PostgreSQL server deployment, or live order execution without separate explicit owner authorization.

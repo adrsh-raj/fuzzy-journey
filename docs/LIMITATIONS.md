@@ -5,7 +5,8 @@
 - **Phase 0 (Repository Foundation):** Completed and merged into `main` via PR #1 (`ed5d0d8`).
 - **Phase 1 (Data-Source and Instrument Foundation):** Completed and merged into `main` via PR #3 (`8fa9ab5fcef06249f7ab8aaec72c9932bc26b34a`).
 - **Phase 2 (Canonical Data Pipeline):** Completed and merged into `main` via PR #4 (`8737a5219521bb009772d85a7bc4a46d78295460`; local SQLite via `CanonicalStore`).
-- **Phase 3 / 3.1 (Technical Feature Engine & Data-Truth Hardening):** Feature work and audit remediation are in open Draft PRs #5 and #8. PR #8 (`fix/e2e-audit-hardening`) is unmerged; exact-head CI, review, and evidence-dependent gates remain outstanding.
+- **Phase 3 / 3.1 (Technical Feature Engine & Integrity Remediation):** Completed and merged into `main` via PR #5 (`d82563ad`); Issue #6 closed.
+- **Audit remediation:** Open Draft PR #8 (`fix/e2e-audit-hardening`), unmerged and pending independent review plus evidence-dependent gates.
 - **Issue #7 data-truth scope:** A bounded remediation tranche (F5, F6, F8, F9, F10, F12) is included in Draft PR #8; this is not a broad Phase 3.5 authorization. F7 remains evidence-blocked.
 - **Phases 4–8:** Not authorized / not started; require separate owner authorization.
 
@@ -35,16 +36,16 @@
 - Added `scripts/normalize_canonical.py` (offline CLI consuming Phase 1 manifests with zero Upstox token requirement, writing relative-path canonical manifests under `<data_dir>/manifests/`).
 - Updated `ARCHITECTURE.md` status/Phase 2 section and `docs/DATA_DICTIONARY.md`.
 
-## Implemented in Phase 3 / 3.1 (Draft PR #5 and Draft PR #8, Pending Review)
+## Implemented in Phase 3 / 3.1 (Merged PR #5) and Audit Remediation (Draft PR #8)
 
 - Added pure-Python, strictly causal, atomic feature engine under `src/fuzzy_journey/features/` (zero new runtime dependencies, zero SQLite coupling) and [docs/FEATURE_ENGINE.md](FEATURE_ENGINE.md):
-  - `config.py` (`FeatureConfig`, defensive tuple copying, controlled code-level versions `1.1`, `config_hash`, `BURN_IN_POLICY_VERSION = "1.0"` with default `250` bars).
+  - `config.py` (`FeatureConfig`, defensive tuple copying, controlled feature schema/engine versions `1.3`, config-hash version `1.1`, burn-in policy version `1.1`, and default `250`-bar readiness floor).
   - `session.py` (`SessionContext`, 5m IST grid alignment, versioned Phase 1/2 schedule & calendar validation, expected-slot completeness reporting including opening/interior/closing gaps, missing sessions, and `session_complete_as_of_utc` in-progress boundaries).
   - `models.py` (immutable `FeatureRecord` with series lineage/digest/burn-in/causal VWAP completeness fields, `SessionCompleteness`, `SessionCompletenessReport`, `IntradayGap`, `FeatureBatchSummary`, `FeatureBatchResult`, `FeatureInputError`, frozen `MappingProxyType` mappings).
   - `indicators/` (`EMAIndicator`, `WilderRSIIndicator`, `WilderATRIndicator`, `SessionVWAPProxyIndicator`, `RollingVolumeIndicator`, `ReturnsIndicator`, `RealizedVolatilityIndicator`, `VolatilityRegimeIndicator`, `nearest_rank_percentile` — each with `.clone()` and non-finite overflow guards).
   - `engine.py` (`FeatureEngine` with compute-then-commit atomic `.step()`, `compute_feature_batch`, `compute_features`).
 - Draft PR #8 adds audit-hardening and data-truth controls: immutable content-addressed artifact publication; retrieval-watermark checks; manifest detached checksums and explicit legacy unsigned-manifest opt-in; source-provenance links separated from canonical market-observation identity; SQLite append-only `canonical_observations`; strict provider/ISIN/tick-size/lot-size input validation; timezone-aware retrieval-date handling; CAS/calendar CLI inputs and meaningful quarantine/conflict exit codes.
-- Draft PR #8 also adds descriptive `overnight_gap_return`, intraday-only ATR and realized-volatility series, and a same-time-slot prior-session median/relative-volume baseline with a minimum-history gate. These outputs are not signals.
+- Draft PR #8 also adds descriptive `overnight_gap_return`, intraday-only ATR and realized-volatility series, a prior-only intraday volatility regime, and a same-time-slot prior-session median/relative-volume baseline with a minimum-history gate. These outputs are not signals.
 - Enforces single `NSE`/`NSE_EQ`/`5m` instrument, strictly chronological unique non-overlapping on-grid bars, IST date/time consistency, `continuous` session only, `available_at_utc == bar_end_utc`, gap flagging without fabrication, quality-flag propagation, and `CORPORATE_ACTION_ADJUSTMENT_UNCONFIRMED` warnings.
 
 ## Audit remediation status (Draft PR #8; not merged)
