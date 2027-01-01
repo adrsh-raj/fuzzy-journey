@@ -150,10 +150,14 @@ def parse_instrument_master(
             raise WatchlistError("instrument_key ISIN suffix must match the record ISIN.")
         tick_size = _optional_float(item, "tick_size")
         if tick_size is None or not math.isfinite(tick_size) or tick_size <= 0.0:
-            raise WatchlistError(f"Instrument '{instrument_key}' tick_size must be finite and positive.")
+            raise WatchlistError(
+                f"Instrument '{instrument_key}' tick_size must be finite and positive."
+            )
         lot_size = _optional_int(item, "lot_size")
         if lot_size is None or lot_size <= 0:
-            raise WatchlistError(f"Instrument '{instrument_key}' lot_size must be a positive integer.")
+            raise WatchlistError(
+                f"Instrument '{instrument_key}' lot_size must be a positive integer."
+            )
         if instrument_key in seen_keys:
             raise WatchlistError(f"Duplicate instrument_key '{instrument_key}' in NSE_EQ master.")
         seen_keys.add(instrument_key)

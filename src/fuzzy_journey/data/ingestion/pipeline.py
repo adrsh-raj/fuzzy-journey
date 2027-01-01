@@ -64,7 +64,7 @@ def _write_once_atomically(output_path: Path, encoded: bytes) -> None:
             if output_path.read_bytes() != encoded:
                 raise FileExistsError(
                     f"Refusing to overwrite immutable artifact {output_path.name}."
-                )
+                ) from None
         dir_fd = os.open(output_path.parent, os.O_RDONLY)
         try:
             os.fsync(dir_fd)
@@ -102,7 +102,9 @@ def _content_addressed_path(output_path: Path, encoded: bytes) -> Path:
 
 def write_json_artifact(output_path: Path, payload: Mapping[str, object]) -> Path:
     """Atomically persist deterministic UTF-8 JSON without overwriting existing evidence."""
-    encoded = (json.dumps(payload, indent=2, sort_keys=True, allow_nan=False) + "\n").encode("utf-8")
+    encoded = (
+        json.dumps(payload, indent=2, sort_keys=True, allow_nan=False) + "\n"
+    ).encode("utf-8")
     resolved_path = _content_addressed_path(output_path, encoded)
     _write_once_atomically(resolved_path, encoded)
     return resolved_path
@@ -300,7 +302,9 @@ def fetch_and_persist_sample_history(
                 try:
                     eff_cas_as_of = _exchange_date_from_utc(matched.downloaded_at)
                 except ValueError as exc:
-                    raise ValueError("Instrument master downloaded_at must be timezone-aware.") from exc
+                    raise ValueError(
+                        "Instrument master downloaded_at must be timezone-aware."
+                    ) from exc
 
     metadata = provider.get_provider_metadata()
     safe_key = _safe_slug(result.instrument_key)

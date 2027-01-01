@@ -145,7 +145,9 @@ def test_utc_and_ist_timestamp_normalization_and_bar_end_convention(tmp_path: Pa
 
 
 @pytest.mark.unit
-def test_retrieval_watermark_quarantines_forming_candles_and_accepts_boundary(tmp_path: Path) -> None:
+def test_retrieval_watermark_quarantines_forming_candles_and_accepts_boundary(
+    tmp_path: Path,
+) -> None:
     row = ["2026-12-07T09:15:00+05:30", 100.0, 101.0, 99.0, 100.5, 500]
     manifest, _, _ = _write_phase1_fixture(
         tmp_path,
@@ -153,7 +155,8 @@ def test_retrieval_watermark_quarantines_forming_candles_and_accepts_boundary(tm
         retrieved_at_utc="2026-12-07T03:49:00+00:00",  # 09:19 IST; bar completes at 09:20
     )
     source = load_phase1_manifest(manifest, data_dir=tmp_path)
-    batch = normalize_raw_artifact(source, resolve_and_verify_raw_artifact(source, data_dir=tmp_path), ingested_at_utc=FIXED_INGEST)
+    raw_bytes = resolve_and_verify_raw_artifact(source, data_dir=tmp_path)
+    batch = normalize_raw_artifact(source, raw_bytes, ingested_at_utc=FIXED_INGEST)
     assert batch.accepted_candles == ()
     assert len(batch.quarantine_records) == 1
     assert "FORMING_OR_FUTURE_BAR_PAST_WATERMARK" in batch.quarantine_records[0].reason_codes
@@ -190,7 +193,10 @@ def test_manifest_sidecar_rejects_metadata_tampering_and_legacy_opt_in(tmp_path:
     legacy.with_suffix(legacy.suffix + ".sha256").unlink()
     with pytest.raises(RawArtifactVerificationError, match="no detached"):
         load_phase1_manifest(legacy, data_dir=tmp_path)
-    assert load_phase1_manifest(legacy, data_dir=tmp_path, allow_unsigned_manifest=True).instrument_key == KEY
+    legacy_source = load_phase1_manifest(
+        legacy, data_dir=tmp_path, allow_unsigned_manifest=True
+    )
+    assert legacy_source.instrument_key == KEY
 
 
 @pytest.mark.unit

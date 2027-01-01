@@ -66,7 +66,10 @@ class ExchangeCalendar:
     def __post_init__(self) -> None:
         if not isinstance(self.calendar_complete, bool):
             raise TypeError("calendar_complete must be an actual bool.")
-        for name, values in (("holidays", self.holidays), ("known_trading_dates", self.known_trading_dates)):
+        for name, values in (
+            ("holidays", self.holidays),
+            ("known_trading_dates", self.known_trading_dates),
+        ):
             if values is None:
                 continue
             if not isinstance(values, (set, frozenset, tuple, list)):

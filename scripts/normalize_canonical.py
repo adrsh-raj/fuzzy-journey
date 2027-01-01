@@ -29,8 +29,8 @@ import json
 import os
 import re
 import sys
-from datetime import date, time
 from collections.abc import Sequence
+from datetime import date, time
 from pathlib import Path
 
 from fuzzy_journey.config import ConfigurationError, load_env_file
@@ -44,8 +44,8 @@ from fuzzy_journey.data.canonical import (
     resolve_and_verify_raw_artifact,
 )
 from fuzzy_journey.data.ingestion.pipeline import write_manifest_artifact
-from fuzzy_journey.data.validation import ExchangeCalendar
 from fuzzy_journey.data.storage import SQLiteCanonicalStore
+from fuzzy_journey.data.validation import ExchangeCalendar
 
 _SAFE_SLUG = re.compile(r"[^A-Za-z0-9._-]+")
 
@@ -123,7 +123,11 @@ def _load_calendar(path: Path | None) -> ExchangeCalendar | None:
     try:
         holidays = frozenset(date.fromisoformat(item) for item in payload.get("holidays", []))
         known_raw = payload.get("known_trading_dates")
-        known = None if known_raw is None else frozenset(date.fromisoformat(item) for item in known_raw)
+        known = (
+            None
+            if known_raw is None
+            else frozenset(date.fromisoformat(item) for item in known_raw)
+        )
         specials_raw = payload.get("special_sessions", {})
         if not isinstance(specials_raw, dict):
             raise TypeError("special_sessions must be an object mapping date to [start, end].")
@@ -131,7 +135,10 @@ def _load_calendar(path: Path | None) -> ExchangeCalendar | None:
         for day, bounds in specials_raw.items():
             if not isinstance(bounds, list) or len(bounds) != 2:
                 raise ValueError(f"special_sessions[{day}] must contain exactly [start, end].")
-            specials[date.fromisoformat(day)] = (time.fromisoformat(bounds[0]), time.fromisoformat(bounds[1]))
+            specials[date.fromisoformat(day)] = (
+                time.fromisoformat(bounds[0]),
+                time.fromisoformat(bounds[1]),
+            )
     except (TypeError, ValueError) as exc:
         raise CanonicalPipelineError(f"Invalid calendar fields: {exc}") from exc
     return ExchangeCalendar(
@@ -266,8 +273,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 f"{source.interval}_{from_part}_{to_part}_nv{norm_slug}_{summary.run_id}.json"
             )
             out_path = data_dir / "manifests" / out_name
-            write_manifest_artifact(out_path, summary.to_dict())
-            manifest_rel_out = str(Path("manifests") / out_name)
+            out_path = write_manifest_artifact(out_path, summary.to_dict())
+            manifest_rel_out = str(out_path.relative_to(data_dir))
 
         output = summary.to_dict()
         output["canonical_manifest_path"] = manifest_rel_out

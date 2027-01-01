@@ -173,9 +173,13 @@ def load_phase1_manifest(
     try:
         retrieved_dt = datetime.fromisoformat(raw_retrieved_at.strip().replace("Z", "+00:00"))
     except ValueError as exc:
-        raise RawArtifactVerificationError("Manifest 'retrieved_at_utc' is invalid ISO 8601.") from exc
+        raise RawArtifactVerificationError(
+            "Manifest 'retrieved_at_utc' is invalid ISO 8601."
+        ) from exc
     if retrieved_dt.tzinfo is None or retrieved_dt.utcoffset() is None:
-        raise RawArtifactVerificationError("Manifest 'retrieved_at_utc' must include a timezone offset.")
+        raise RawArtifactVerificationError(
+            "Manifest 'retrieved_at_utc' must include a timezone offset."
+        )
     retrieved_at_utc = retrieved_dt.astimezone(UTC).isoformat()
 
     raw_symbol = loaded.get("symbol")
@@ -335,11 +339,15 @@ def normalize_raw_artifact(
 
     if not isinstance(historical_cas_eligibility_confirmed, bool):
         raise CanonicalPipelineError("historical_cas_eligibility_confirmed must be an actual bool.")
-    if source.cas_eligible_at_retrieval is not None and not isinstance(source.cas_eligible_at_retrieval, bool):
+    if source.cas_eligible_at_retrieval is not None and not isinstance(
+        source.cas_eligible_at_retrieval, bool
+    ):
         raise CanonicalPipelineError("source.cas_eligible_at_retrieval must be bool or None.")
     norm_ver = normalization_version.strip()
     ingest_ts = ingested_at_utc if ingested_at_utc is not None else datetime.now(UTC).isoformat()
-    retrieved_dt = datetime.fromisoformat(source.retrieved_at_utc.replace("Z", "+00:00")).astimezone(UTC)
+    retrieved_dt = datetime.fromisoformat(
+        source.retrieved_at_utc.replace("Z", "+00:00")
+    ).astimezone(UTC)
     if source.exchange_timezone != DEFAULT_EXCHANGE_TIMEZONE:
         raise RawArtifactVerificationError(
             f"SourceManifestRef 'exchange_timezone' must be '{DEFAULT_EXCHANGE_TIMEZONE}' "
@@ -356,7 +364,9 @@ def normalize_raw_artifact(
     try:
         payload = json.loads(
             raw_bytes.decode("utf-8"),
-            parse_constant=lambda token: (_ for _ in ()).throw(ValueError(f"Invalid JSON constant {token}")),
+            parse_constant=lambda token: (_ for _ in ()).throw(
+                ValueError(f"Invalid JSON constant {token}")
+            ),
         )
     except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
         raise RawArtifactVerificationError(f"Malformed historical raw JSON: {exc}") from exc

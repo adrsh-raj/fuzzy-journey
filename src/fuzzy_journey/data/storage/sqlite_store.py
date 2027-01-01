@@ -46,7 +46,9 @@ CREATE TABLE IF NOT EXISTS canonical_candles (
     instrument_key TEXT NOT NULL,
     trading_symbol TEXT,
     interval TEXT NOT NULL CHECK (interval = '5m'),
-    bar_start_utc TEXT NOT NULL CHECK (length(bar_start_utc) = 25 AND substr(bar_start_utc, -6) = '+00:00'),
+    bar_start_utc TEXT NOT NULL CHECK (
+        length(bar_start_utc) = 25 AND substr(bar_start_utc, -6) = '+00:00'
+    ),
     bar_end_utc TEXT NOT NULL CHECK (
         length(bar_end_utc) = 25
         AND substr(bar_end_utc, -6) = '+00:00'
@@ -55,10 +57,18 @@ CREATE TABLE IF NOT EXISTS canonical_candles (
     exchange_local_date TEXT NOT NULL,
     exchange_local_time TEXT NOT NULL,
     original_source_timestamp TEXT NOT NULL,
-    open REAL NOT NULL CHECK (typeof(open) IN ('integer','real') AND open > 0 AND open < 1.7976931348623157e308),
-    high REAL NOT NULL CHECK (typeof(high) IN ('integer','real') AND high > 0 AND high < 1.7976931348623157e308),
-    low REAL NOT NULL CHECK (typeof(low) IN ('integer','real') AND low > 0 AND low < 1.7976931348623157e308),
-    close REAL NOT NULL CHECK (typeof(close) IN ('integer','real') AND close > 0 AND close < 1.7976931348623157e308),
+    open REAL NOT NULL CHECK (
+        typeof(open) IN ('integer','real') AND open > 0 AND open < 1.7976931348623157e308
+    ),
+    high REAL NOT NULL CHECK (
+        typeof(high) IN ('integer','real') AND high > 0 AND high < 1.7976931348623157e308
+    ),
+    low REAL NOT NULL CHECK (
+        typeof(low) IN ('integer','real') AND low > 0 AND low < 1.7976931348623157e308
+    ),
+    close REAL NOT NULL CHECK (
+        typeof(close) IN ('integer','real') AND close > 0 AND close < 1.7976931348623157e308
+    ),
     volume INTEGER NOT NULL CHECK (volume >= 0),
     open_interest INTEGER CHECK (open_interest IS NULL OR open_interest >= 0),
     session_class TEXT NOT NULL CHECK (
