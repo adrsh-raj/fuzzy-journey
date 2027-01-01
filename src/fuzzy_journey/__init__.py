@@ -1,12 +1,14 @@
 """Fuzzy Journey — AI-assisted NSE cash-equity trading intelligence platform.
 
-Phase 1 data-source and instrument foundation only. Supports Upstox instrument
-master loading and historical 5-minute OHLCV retrieval for research. No feature
-engineering, signal generation, backtesting, ML models, database storage, or
-live order execution is implemented.
+Phase 0 (repository foundation), Phase 1 (Upstox data-source and instrument
+foundation), and Phase 2 (canonical data pipeline backed by local SQLite via
+``CanonicalStore``) are completed and merged. Phase 3 / 3.1 (pure-Python,
+strictly causal technical feature engine and integrity remediation) is in
+progress pending independent review. No signal generation, backtesting, ML
+models, paper trading, or live order execution is implemented.
 """
 
 __version__ = "0.1.0"
-PHASE = "phase-1-data-source-foundation"
+PHASE = "phase-3-technical-feature-engine"
 
 __all__ = ["PHASE", "__version__"]

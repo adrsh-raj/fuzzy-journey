@@ -1,10 +1,14 @@
 # Technical Feature Engine (`fuzzy_journey.features`)
 
-Phase 3 deterministic, strictly causal, pure-Python technical feature engine for NSE cash-equity 5-minute canonical candles.
+Phase 3 / 3.1 deterministic, strictly causal, atomic, pure-Python technical feature engine for NSE cash-equity 5-minute canonical candles.
 
-- **Schema version:** `FEATURE_SCHEMA_VERSION = "1.0"`
-- **Engine version:** `FEATURE_ENGINE_VERSION = "1.0"`
+- **Schema version:** `FEATURE_SCHEMA_VERSION = "1.1"` (code-controlled constant)
+- **Engine version:** `FEATURE_ENGINE_VERSION = "1.1"` (code-controlled constant)
+- **Config-hash version:** `CONFIG_HASH_VERSION = "1.0"`
+- **Burn-in policy version:** `BURN_IN_POLICY_VERSION = "1.0"`
+- **Series-digest version:** `SERIES_DIGEST_VERSION = "1.0"`
 - **Runtime dependencies:** Python 3.11 standard library only (zero Pandas, NumPy, TA-Lib, or database coupling)
+- **Status:** Phase 3.1 integrity remediation (Issue #6: F1, F2, F3, F4, F11) in progress on Draft PR #5 pending independent review.
 - **Scope:** Descriptive measurements only — **no trading signals, BUY/SELL recommendations, backtesting, ML models, or live order execution**
 
 ---
@@ -13,24 +17,28 @@ Phase 3 deterministic, strictly causal, pure-Python technical feature engine for
 
 Entry points in `src/fuzzy_journey/features/`:
 
-- `FeatureConfig` — frozen configuration dataclass with validation.
-- `FeatureEngine` — incremental one-bar-at-a-time causal state machine (`.step(candle)`, `.build_summary()`).
-- `compute_feature_batch(candles, *, config=None) -> FeatureBatchResult` — returns immutable `records` and auditable `summary`.
-- `compute_features(candles, *, config=None) -> tuple[FeatureRecord, ...]` — convenience wrapper returning `records`.
+- `FeatureConfig` — frozen configuration dataclass with defensive tuple copying, controlled read-only version properties, default burn-in policy, and SHA-256 `config_hash`.
+- `SessionContext` — optional frozen calendar, expected-range, completion-boundary (`session_complete_as_of_utc`), versioned special-session schedule, and quarantine-slot context (reusing Phase 1/2 `ExchangeCalendar` and `SessionSchedule`).
+- `FeatureEngine(config=None, *, session_context=None)` — incremental, compute-then-commit **atomic** causal state machine (`.step(candle)`, `.build_summary()`).
+- `compute_feature_batch(candles, *, config=None, session_context=None) -> FeatureBatchResult` — returns immutable `records` and auditable `summary`.
+- `compute_features(candles, *, config=None, session_context=None) -> tuple[FeatureRecord, ...]` — convenience wrapper returning `records`.
 
-Mandatory input constraints (violating any raises `FeatureInputError`):
+Mandatory input constraints (violating any raises `FeatureInputError` before any state mutation):
 
 - Every item must be a Phase 2 `CanonicalCandle` (no second candle schema).
 - `exchange == "NSE"`, `segment == "NSE_EQ"`, `interval == "5m"`.
 - Single `instrument_key`, `provider`, `normalization_version`, and `corporate_action_adjustment_status` per batch (`source_raw_sha256` and `source_record_index` may vary across sequential manifests).
 - `session_class == "continuous"` only. `closing_auction` and `unclassified_extended` rows are explicitly rejected so auction bars are never mixed into continuous-session indicators.
 - Valid UTC ISO 8601 `bar_start_utc` and `bar_end_utc` with exact 5-minute duration (`bar_end_utc - bar_start_utc == 5m`).
-- Strictly chronological, unique, non-overlapping timestamps (`bar_start_utc(t) >= bar_end_utc(t - 1)`). Duplicate, out-of-order, and overlapping bars raise `FeatureInputError`.
-- Finite, strictly positive OHLC prices satisfying `high >= max(open, close)`, `low <= min(open, close)`, and `high >= low`; non-negative integer `volume` (and `open_interest` when present); non-empty `exchange_local_date`.
+- Exact match between `bar_start_utc` converted to `Asia/Kolkata` and both `exchange_local_date` (`YYYY-MM-DD`) and `exchange_local_time` (`HH:MM:SS`).
+- **5-minute IST bar-grid alignment (F2):** `minute % 5 == 0`, `second == 0`, `microsecond == 0`.
+- **Versioned session schedule & calendar validation (F2):** validates `session_classification_version` and `session_schedule_id` against built-in Phase 1/2 CAS v2 schedules (effective date range + continuous bar-time bounds) or explicit `SessionContext` special-session schedules (`special_schedules` / `ExchangeCalendar.special_sessions`). Rejects weekends without an explicit special-session schedule, spoofed `special_session_override_v2` without calendar backing, holidays, and dates absent from `known_trading_dates`. Reports `calendar_validation_status = "VALIDATED"` only with an authoritative calendar (`calendar_complete=True` or `known_trading_dates` supplied); otherwise `"NOT_ASSESSED"`.
+- Strictly chronological, unique, non-overlapping timestamps (`bar_start_utc(t) >= bar_end_utc(t - 1)`).
+- Finite, strictly positive OHLC prices satisfying `high >= max(open, close)`, `low <= min(open, close)`, and `high >= low`; non-negative integer `volume` (and `open_interest` when present).
 
 ---
 
-## 2. Default Configuration (`FeatureConfig`)
+## 2. Default Configuration, Controlled Provenance, & Config Hash (F4)
 
 | Parameter | Default | Output Field / Key |
 |---|---:|---|
@@ -46,153 +54,129 @@ Mandatory input constraints (violating any raises `FeatureInputError`):
 | `volatility_regime_high_percentile` | `75` | Nearest-rank upper threshold |
 | `ema_alignment_periods` | `(9, 20, 50)` | `ema_alignment` |
 | `ema_spread_periods` | `(9, 20)` | `atr_normalized_ema_spread` |
+| `min_burn_in_bars` | `None` (resolved `250`) | `burn_in_min_bars`, `burn_in_ready`, `burn_in_status` |
 
-`ema_alignment_periods` and `ema_spread_periods` must be strictly ascending and present in `ema_periods`. `realized_volatility_window` must be `>= 2` (for `ddof=1`).
+- `ema_periods`, `return_horizons`, `ema_alignment_periods`, and `ema_spread_periods` are defensively copied into validated immutable `tuple`s (non-sequences, strings, and bytes raise `TypeError`).
+- **Controlled versions (not caller-settable):** `feature_schema_version`, `feature_engine_version`, `burn_in_policy_version`, and `config_hash_version` are read-only properties backed by module constants. Passing them to `FeatureConfig(...)` raises `TypeError`, and direct `FeatureRecord` construction with forged engine/schema versions raises `ValueError`.
+- **`config_hash` specification:** SHA-256 hex digest over UTF-8 compact sorted JSON (`sort_keys=True, separators=(",", ":"), ensure_ascii=True`) of `FeatureConfig.canonical_parameters()`, which includes every behavior-affecting parameter (including resolved `min_burn_in_bars`) and `config_hash_version`. `feature_schema_version`, `feature_engine_version`, and `burn_in_policy_version` are stored as separate provenance fields alongside `config_hash`.
 
 ---
 
-## 3. Exact Formulas & Warm-Up Behavior
+## 3. Series Lineage & Minimum Burn-In Policy (F1)
+
+Each `FeatureRecord` records both raw-file provenance (`source_raw_sha256`, `source_record_index`) and **canonical series lineage**:
+
+- `series_id`: `{instrument_key}:{interval}:{normalization_version}:{corporate_action_adjustment_status}`
+- `series_start_utc`: `bar_start_utc` of the first continuous bar in this engine run
+- `series_bar_count`: 1-based count of continuous bars processed including this bar
+- `series_input_digest`: 64-character lowercase hex SHA-256 over domain prefix `b"fuzzy-journey:feature-series-v1\n"` followed by one compact sorted JSON line per canonical bar (excluding `source_raw_sha256`, `source_record_index`, `ingested_at_utc`, and `trading_symbol` so identical market observations fetched from different raw files yield identical digests; floats formatted via exact IEEE-754 round-trip `format(0.0 if v == 0.0 else float(v), ".17g")`).
+- `vwap_session_start_utc` and `vwap_session_bar_count`: reset on every `exchange_local_date` alongside `session_vwap_proxy`.
+
+### First Non-Null vs. Minimum Burn-In Readiness
+
+A recursive indicator's first non-null output (e.g., `EMA50` at bar 50) is seeded entirely by its initial SMA window; computing the same ending candle from 50 bars vs. 260 bars produces different EMA/RSI/ATR values. Phase 3.1 separates:
+
+1. **First non-null value** (individual indicator warm-up complete).
+2. **Minimum burn-in readiness** (`burn_in_ready: bool`, `burn_in_status: "BURNING_IN" | "READY"`).
+
+Default formula (`DEFAULT_RECURSIVE_BURN_IN_MULTIPLIER = 5`, `BURN_IN_POLICY_VERSION = "1.0"`):
+
+```text
+max(
+  5 * max(ema_periods),
+  5 * rsi_period + 1,
+  5 * atr_period,
+  volume_sma_period,
+  relative_volume_period + 1,
+  max(return_horizons) + 1,
+  realized_volatility_window + 1 + volatility_regime_lookback,
+)
+```
+
+For the default configuration, `effective_min_burn_in_bars == 250` (`5 * 50`), where `EMA50`'s initial SMA seed weight has decayed to $(49/51)^{200} \approx 0.034\%$ and `RSI14`/`ATR14` seed weights are below $10^{-7}$. **This reduces initialization sensitivity only — it does NOT guarantee predictive reliability or statistical significance.**
+
+---
+
+## 4. Exact Indicator Formulas & Warm-Up
 
 Let $t = 0, 1, 2, \dots$ index observed completed `continuous` candles in strict chronological order (1-based bar number $= t + 1$).
 
 ### A. Exponential Moving Average (`EMAIndicator`)
-
 $$\alpha = \frac{2}{\text{period} + 1}$$
-
-- Seed at $t = \text{period} - 1$: $\text{EMA}(\text{period} - 1) = \frac{1}{\text{period}} \sum_{i=0}^{\text{period}-1} C_i$
-- For $t \ge \text{period}$: $\text{EMA}(t) = \alpha \cdot C_t + (1 - \alpha) \cdot \text{EMA}(t - 1)$
-- Warm-up (`None`): `EMA9` before bar 9 (`t < 8`), `EMA20` before bar 20 (`t < 19`), `EMA50` before bar 50 (`t < 49`).
+- Seed at $t = \text{period} - 1$: $\text{EMA}(\text{period} - 1) = \frac{1}{\text{period}} \sum_{i=0}^{\text{period}-1} C_i$.
+- For $t \ge \text{period}$: $\text{EMA}(t) = \alpha \cdot C_t + (1 - \alpha) \cdot \text{EMA}(t - 1)$.
+- First non-null: `EMA9` bar 9, `EMA20` bar 20, `EMA50` bar 50.
 
 ### B. Wilder's RSI (`WilderRSIIndicator`)
-
-- Close-to-close change: $\Delta_t = C_t - C_{t-1}$ ($t \ge 1$), $G_t = \max(\Delta_t, 0)$, $L_t = \max(-\Delta_t, 0)$.
-- Seed at $t = \text{period}$ (requires `period + 1` closes, i.e., **15 closes** for default `period = 14`):
-  $\bar{G} = \frac{1}{p}\sum_{i=1}^{p} G_i$, $\bar{L} = \frac{1}{p}\sum_{i=1}^{p} L_i$.
-- Wilder smoothing ($t > \text{period}$):
-  $\bar{G}_t = \frac{\bar{G}_{t-1}(p - 1) + G_t}{p}$, $\bar{L}_t = \frac{\bar{L}_{t-1}(p - 1) + L_t}{p}$.
-- Value:
-  - If $\bar{G} = 0$ and $\bar{L} = 0$: `50.0`
-  - Else if $\bar{L} = 0$: `100.0`
-  - Else if $\bar{G} = 0$: `0.0`
-  - Else: $100 - \frac{100}{1 + \bar{G}/\bar{L}}$
-- Warm-up (`None`): default `RSI14` returns `None` for bars 1–14 (`t < 14`).
+- $\Delta_t = C_t - C_{t-1}$ ($t \ge 1$), $G_t = \max(\Delta_t, 0)$, $L_t = \max(-\Delta_t, 0)$.
+- Seed at $t = \text{period}$ (**15 closes** for default `14`): arithmetic mean of first `period` gains/losses; Wilder smoothing thereafter.
+- Edge cases: both avg `0` → `50.0`; avg loss `0` → `100.0`; avg gain `0` → `0.0`.
 
 ### C. Wilder's ATR (`WilderATRIndicator`)
-
-- True range:
-  - $t = 0$: $\text{TR}_0 = H_0 - L_0$
-  - $t \ge 1$: $\text{TR}_t = \max(H_t - L_t, |H_t - C_{t-1}|, |L_t - C_{t-1}|)$
-- **`prev_close` persists across trading sessions**, so overnight price gaps on the opening bar of a new session are included in true range.
-- Seed at $t = \text{period} - 1$ (bar 14 / `t = 13` for default `14`): $\text{ATR} = \frac{1}{p}\sum_{i=0}^{p-1}\text{TR}_i$.
-- Wilder smoothing ($t \ge \text{period}$): $\text{ATR}_t = \frac{\text{ATR}_{t-1}(p - 1) + \text{TR}_t}{p}$.
+- $t = 0$: $\text{TR}_0 = H_0 - L_0$; $t \ge 1$: $\text{TR}_t = \max(H_t - L_t, |H_t - C_{t-1}|, |L_t - C_{t-1}|)$.
+- `prev_close` persists across trading sessions (overnight gaps included).
+- Mean seed at bar 14 (`t = 13`); Wilder smoothing thereafter.
 
 ### D. Session VWAP Proxy (`session_vwap_proxy`)
-
 > **IMPORTANT LIMITATION — OHLCV Proxy, NOT Transaction-Level VWAP:**  
-> Phase 2 canonical storage contains 5-minute OHLCV candles, not individual trade prints. `session_vwap_proxy` approximates intraday VWAP from bar typical price and volume. It must not be treated as exact exchange trade-level VWAP. Every `FeatureBatchSummary.warnings` includes `SESSION_VWAP_PROXY_OHLCV_ONLY`.
+> Phase 2 canonical storage contains 5-minute OHLCV candles, not individual trade prints. `session_vwap_proxy` approximates intraday VWAP from bar typical price and volume. Every `FeatureBatchSummary.warnings` includes `SESSION_VWAP_PROXY_OHLCV_ONLY`.
 
-- Typical price: $\text{TP}_t = \frac{H_t + L_t + C_t}{3}$
-- Cumulative totals reset whenever `exchange_local_date` changes:
-  $$\text{session\_vwap\_proxy}(t) = \frac{\sum_{i \in \text{session}, i \le t} \text{TP}_i \cdot V_i}{\sum_{i \in \text{session}, i \le t} V_i}$$
-- Zero-volume bars contribute `0` to both numerator and denominator.
-- Returns `None` while cumulative session volume is `0`.
+- $\text{TP}_t = (H_t + L_t + C_t) / 3$; cumulative totals reset on every `exchange_local_date`.
+- Zero-volume bars contribute `0` to numerator and denominator; returns `None` while cumulative session volume is `0`.
 
 ### E. Rolling Volume (`RollingVolumeIndicator`)
-
-- `volume_sma` (default `volume_sma_20`): mean of current candle plus the previous `sma_period - 1` observed candles (first valid at bar 20 / `t = 19`).
-- `relative_volume` (default `relative_volume_20`):
-  $$\text{relative\_volume}(t) = \frac{V_t}{\frac{1}{p}\sum_{i=t-p}^{t-1} V_i}$$
-  The baseline **excludes** the current candle. First valid at bar 21 (`t = 20`). Returns `None` during warm-up or when the preceding baseline mean is `0`.
+- `volume_sma` (default `20`): mean of current candle plus previous `19` observed candles (first valid at bar 20).
+- `relative_volume` (default `20`): $V_t / \text{mean}(V_{t-20}, \dots, V_{t-1})$ (baseline **excludes** current candle; first valid at bar 21; `None` when baseline mean is `0`).
 
 ### F. Percentage & Logarithmic Returns (`ReturnsIndicator`)
-
-For each horizon $h \in \{1, 3, 6\}$:
-
-- $\text{pct\_return}(h, t) = \frac{C_t}{C_{t-h}} - 1$
-- $\text{log\_return}(h, t) = \ln\!\left(\frac{C_t}{C_{t-h}}\right)$
-- First valid at $t = h$ (bars 2, 4, and 7 for horizons 1, 3, and 6).
+For $h \in \{1, 3, 6\}$: `pct = close(t)/close(t-h) - 1`, `log = ln(close(t)/close(t-h))`.
 
 ### G. Realized Volatility (`RealizedVolatilityIndicator`)
-
-- Uses 1-bar log returns $r_t = \ln(C_t / C_{t-1})$ (computed internally, independent of `return_horizons`).
-- Sample standard deviation (`ddof = 1`) over the latest `window` (default `20`) 1-bar log returns, including the current completed bar:
-  $$\sigma_t = \sqrt{\frac{1}{W - 1}\sum_{i=t-W+1}^{t} (r_i - \bar{r}_t)^2}$$
-- **Unannualized:** units are dimensionless log-return standard deviation per observed 5-minute bar.
-- Warm-up: requires `window + 1` closes (**21 closes / `t = 20`** for default `20`).
+Unannualized sample std dev (`ddof=1`) over the latest `20` one-bar log returns (first valid at bar 21; units: dimensionless log-return std dev per observed 5m bar).
 
 ### H. Descriptive Trend & Volatility-Regime Fields
-
-Descriptive measurements only — **not** buy/sell signals.
-
-- `ema_alignment` (default triple `(9, 20, 50)`):
-  - `"UP"` if `EMA9 > EMA20 > EMA50`
-  - `"DOWN"` if `EMA9 < EMA20 < EMA50`
-  - `"MIXED"` otherwise
-  - `None` if any required EMA is `None` (first valid at bar 50 / `t = 49`).
-- `atr_normalized_ema_spread` (default pair `(9, 20)`):
-  - `(EMA9 - EMA20) / ATR14`
-  - `None` if either EMA is `None`, `ATR14` is `None`, or `ATR14 == 0.0`.
-- `volatility_regime` (default `lookback = 60`, percentiles `25` and `75`):
-  - Compares current `realized_volatility` strictly against the **preceding 60 valid realized-volatility observations, excluding the current observation**.
-  - Nearest-rank percentile uses exact integer ceiling arithmetic `rank = (percentile * n + 99) // 100` (avoiding floating-point ceiling drift such as `14 / 100 * 100`), indexed at `rank - 1`.
-  - `< p25` → `"LOW"`
-  - `> p75` → `"HIGH"`
-  - Otherwise (including `== p25` and `== p75`) → `"NORMAL"`
-  - First valid at bar 81 (`t = 80`: 21 closes for the 1st RV plus 60 prior valid RVs).
+- `ema_alignment` `(9, 20, 50)`: `"UP"`, `"DOWN"`, or `"MIXED"` (`None` until bar 50).
+- `atr_normalized_ema_spread` `(9, 20)`: `(EMA9 - EMA20) / ATR14` (`None` if missing or `ATR14 == 0.0`).
+- `volatility_regime`: compares current realized volatility against strictly **preceding** `60` valid observations using exact integer nearest-rank percentiles `rank = (p * n + 99) // 100` (`< p25` → `"LOW"`, `> p75` → `"HIGH"`, else `"NORMAL"`; first valid at bar 81).
 
 ---
 
-## 4. Session Continuity, Gaps, & Data-Quality Warnings
+## 5. Expected-Slot Session Completeness (F3)
 
-- **Cross-session continuity:** EMA, RSI, ATR, rolling volume, returns, realized volatility, and volatility regime continue chronologically across trading days. **Only `session_vwap_proxy` resets on each `exchange_local_date`.**
-- **Intraday gaps:** When two consecutive bars share the same `exchange_local_date` and `bar_start_utc(t) > bar_end_utc(t - 1)`, no bar is fabricated or interpolated. Instead, `preceding_intraday_gap=True` and `INTRADAY_GAP_PRECEDING` are attached to bar `t`, and an `IntradayGap` entry is recorded in `FeatureBatchSummary.intraday_gaps`. Rolling windows count observed bars only. Overnight date changes are **not** flagged as intraday gaps.
-- **Quality-flag propagation:** Input `CanonicalCandle.quality_flags` (e.g., `ZERO_VOLUME`, `HIGH_INTRABAR_RANGE_OUTLIER`, `NON_EXCHANGE_SOURCE_OFFSET`) are preserved sorted and unique in `FeatureRecord.input_quality_flags`.
-- **Corporate-action limitation:** Historical prices are **not** adjusted for splits, bonuses, or dividends. When `corporate_action_adjustment_status == "unconfirmed"`, `CORPORATE_ACTION_ADJUSTMENT_UNCONFIRMED` is emitted on every `FeatureRecord.warnings` and on `FeatureBatchSummary.warnings`.
+`FeatureBatchSummary.session_completeness` (`SessionCompletenessReport`) compares expected continuous 5-minute slots from the versioned schedule against observed candles without fabricating any bars:
 
----
-
-## 5. Availability Timestamps & No-Lookahead Guarantees
-
-- Every `FeatureRecord` preserves full Phase 2 provenance (`instrument_key`, `provider`, `source_raw_sha256`, `source_record_index`, `normalization_version`, `canonical_schema_version`, `session_schedule_id`, `historical_cas_eligibility_status`) alongside `feature_schema_version` and `feature_engine_version`.
-- `available_at_utc` is enforced to equal `bar_end_utc` (never `bar_start_utc`): a feature incorporating bar `t` is only observable after bar `t` closes.
-- Every indicator is implemented as a strictly causal online state machine; bar `t` cannot read bar `t + 1` by construction (no centered windows, no backward fills, no full-dataset normalization).
-- Automated regression tests (`tests/unit/test_feature_engine.py::test_no_lookahead_future_modification_and_append`) assert that:
-  1. Running on `candles[:k]` equals `full[:k]`.
-  2. Dramatically altering `candles[k:]` leaves `[:k]` identical.
-  3. Appending extra future candles leaves all prior records identical.
+- Per-session fields (`SessionCompleteness`): `expected_slot_count`, `observed_slot_count`, `missing_opening_slots`, `missing_interior_slots`, `missing_closing_slots`, `future_pending_slots`, `quarantined_or_unclassified_slots`, and `status`:
+  - `"COMPLETE"`, `"INCOMPLETE"`, `"IN_PROGRESS"`, `"IN_PROGRESS_INCOMPLETE"`, `"MISSING_SESSION"`, or `"NOT_ASSESSED"`.
+- In-progress sessions: when `SessionContext.session_complete_as_of_utc` is supplied, slots with `bar_end_utc > session_complete_as_of_utc` are classified as `future_pending_slots` rather than missing closing bars.
+- Partial VWAP visibility without look-ahead: each `FeatureRecord` tracks strictly causal `vwap_session_opening_gap`, `vwap_session_missing_slots_so_far`, and `vwap_session_completeness_so_far` (`"COMPLETE_SO_FAR"` / `"PARTIAL_SO_FAR"`), emitting `SESSION_VWAP_PROXY_PARTIAL_SESSION` when prior slots are missing (and on `FeatureBatchSummary.warnings` whenever any observed session has opening, interior, or closing missing slots).
+- When no authoritative calendar is provided, `calendar_validation_status` and `session_completeness.status` are honestly `"NOT_ASSESSED"` and no missing trading sessions are fabricated.
 
 ---
 
-## 6. Reproducible Usage Examples
+## 6. Atomic Execution (F11), No-Lookahead, & Quality Warnings
 
-Pure Python (no database):
+- **Atomic `FeatureEngine.step()`:** computes every update on cloned indicator instances, a copied SHA-256 hasher, and local candidates; commits state via plain reference assignments only after `FeatureRecord` construction succeeds. Non-finite arithmetic overflow (`OverflowError`) and injected calculation errors leave committed state untouched.
+- **No-lookahead:** causal online state machines + `available_at_utc == bar_end_utc`. Automated tests verify prefix, future-modification, and future-append invariance.
+- **Propagated warnings & flags:** preserves `input_quality_flags` (`ZERO_VOLUME`, `HIGH_INTRABAR_RANGE_OUTLIER`, etc.); emits `CORPORATE_ACTION_ADJUSTMENT_UNCONFIRMED` (prices are unadjusted), `INTRADAY_GAP_PRECEDING`, `SERIES_BURN_IN_INCOMPLETE`, `SESSION_VWAP_PROXY_PARTIAL_SESSION`, `CALENDAR_VALIDATION_NOT_ASSESSED`, and `MISSING_EXPECTED_TRADING_SESSION` where applicable.
+
+---
+
+## 7. Reproducible Examples
 
 ```python
-from fuzzy_journey.features import FeatureConfig, compute_feature_batch
+from datetime import date
 
-result = compute_feature_batch(continuous_candles, config=FeatureConfig())
+from fuzzy_journey.data.validation.candles import ExchangeCalendar
+from fuzzy_journey.features import FeatureConfig, SessionContext, compute_feature_batch
+
+ctx = SessionContext(
+    calendar=ExchangeCalendar(known_trading_dates=frozenset({date(2026, 7, 1)})),
+    expected_from_date=date(2026, 7, 1),
+    expected_to_date=date(2026, 7, 1),
+)
+result = compute_feature_batch(continuous_candles, config=FeatureConfig(), session_context=ctx)
 summary = result.summary.to_dict()
 latest = result.records[-1].to_dict()
-```
-
-Reading from local Phase 2 SQLite storage (always filter to `session_class="continuous"`):
-
-```python
-from pathlib import Path
-
-from fuzzy_journey.data.storage import SQLiteCanonicalStore
-from fuzzy_journey.features import compute_feature_batch
-
-store = SQLiteCanonicalStore(Path("data/canonical/fuzzy_journey.sqlite3"))
-try:
-    candles = store.fetch_canonical_candles(
-        instrument_key="NSE_EQ|INE002A01018",
-        session_class="continuous",
-        normalization_version="1.0",
-    )
-    result = compute_feature_batch(candles)
-finally:
-    store.close()
 ```
 
 Upstox-derived canonical data remains strictly for the account holder's private local research under the documented [Upstox API Usage Policy](DATA_LICENSE_AND_PROVENANCE.md).
