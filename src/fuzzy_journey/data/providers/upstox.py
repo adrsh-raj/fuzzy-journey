@@ -187,9 +187,7 @@ def _require_number(value: object, *, field_name: str, row_index: int) -> float:
         )
     number = float(value)
     if not math.isfinite(number):
-        raise ProviderContractError(
-            f"Candle row {row_index} field '{field_name}' must be finite."
-        )
+        raise ProviderContractError(f"Candle row {row_index} field '{field_name}' must be finite.")
     return number
 
 
@@ -263,9 +261,7 @@ def parse_historical_response(raw_body: bytes) -> tuple[tuple[CandleRecord, ...]
         close_price = _require_number(row[4], field_name="close", row_index=index)
         volume_value = _require_int(row[5], field_name="volume", row_index=index)
         if volume_value < 0:
-            raise ProviderContractError(
-                f"Candle row {index} volume must be non-negative."
-            )
+            raise ProviderContractError(f"Candle row {index} volume must be non-negative.")
         if (
             high_price < max(open_price, close_price)
             or low_price > min(open_price, close_price)

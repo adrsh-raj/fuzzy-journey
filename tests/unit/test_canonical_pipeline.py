@@ -142,8 +142,6 @@ def test_utc_and_ist_timestamp_normalization_and_bar_end_convention(tmp_path: Pa
     assert "NON_EXCHANGE_SOURCE_OFFSET" in second.quality_flags
 
 
-
-
 @pytest.mark.unit
 def test_retrieval_watermark_quarantines_forming_candles_and_accepts_boundary(
     tmp_path: Path,
@@ -193,9 +191,7 @@ def test_manifest_sidecar_rejects_metadata_tampering_and_legacy_opt_in(tmp_path:
     legacy.with_suffix(legacy.suffix + ".sha256").unlink()
     with pytest.raises(RawArtifactVerificationError, match="no detached"):
         load_phase1_manifest(legacy, data_dir=tmp_path)
-    legacy_source = load_phase1_manifest(
-        legacy, data_dir=tmp_path, allow_unsigned_manifest=True
-    )
+    legacy_source = load_phase1_manifest(legacy, data_dir=tmp_path, allow_unsigned_manifest=True)
     assert legacy_source.instrument_key == KEY
 
 

@@ -124,9 +124,7 @@ def _load_calendar(path: Path | None) -> ExchangeCalendar | None:
         holidays = frozenset(date.fromisoformat(item) for item in payload.get("holidays", []))
         known_raw = payload.get("known_trading_dates")
         known = (
-            None
-            if known_raw is None
-            else frozenset(date.fromisoformat(item) for item in known_raw)
+            None if known_raw is None else frozenset(date.fromisoformat(item) for item in known_raw)
         )
         specials_raw = payload.get("special_sessions", {})
         if not isinstance(specials_raw, dict):

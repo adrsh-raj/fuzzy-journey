@@ -102,9 +102,9 @@ def _content_addressed_path(output_path: Path, encoded: bytes) -> Path:
 
 def write_json_artifact(output_path: Path, payload: Mapping[str, object]) -> Path:
     """Atomically persist deterministic UTF-8 JSON without overwriting existing evidence."""
-    encoded = (
-        json.dumps(payload, indent=2, sort_keys=True, allow_nan=False) + "\n"
-    ).encode("utf-8")
+    encoded = (json.dumps(payload, indent=2, sort_keys=True, allow_nan=False) + "\n").encode(
+        "utf-8"
+    )
     resolved_path = _content_addressed_path(output_path, encoded)
     _write_once_atomically(resolved_path, encoded)
     return resolved_path

@@ -329,9 +329,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                 instruments=master.instruments,
                 cas_eligible=record.cas_eligible,
                 cas_eligible_status=record.cas_eligible_status,
-                cas_eligible_as_of_date=datetime.fromisoformat(
-                    record.downloaded_at.replace("Z", "+00:00")
-                ).astimezone(ZoneInfo("Asia/Kolkata")).date(),
+                cas_eligible_as_of_date=(
+                    datetime.fromisoformat(record.downloaded_at.replace("Z", "+00:00"))
+                    .astimezone(ZoneInfo("Asia/Kolkata"))
+                    .date()
+                ),
                 historical_cas_eligibility_confirmed=False,
                 source_commit_sha=source_commit_sha,
             )
