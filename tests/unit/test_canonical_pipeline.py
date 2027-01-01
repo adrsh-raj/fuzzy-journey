@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import sqlite3
 from dataclasses import replace
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
@@ -50,6 +51,7 @@ def _write_phase1_fixture(
     manifest_name: str = "sample_manifest.json",
     manifest_sha_override: str | None = None,
     raw_rel_override: str | None = None,
+    retrieved_at_utc: str = "2026-12-31T15:00:00+00:00",
 ) -> tuple[Path, Path, bytes]:
     raw_rel = f"raw/upstox/historical/{raw_name}"
     raw_path = data_dir / raw_rel
@@ -66,7 +68,7 @@ def _write_phase1_fixture(
         "interval": "5m",
         "from_date": from_date,
         "to_date": to_date,
-        "retrieved_at_utc": "2026-12-31T15:00:00+00:00",
+        "retrieved_at_utc": retrieved_at_utc,
         "exchange_timezone": "Asia/Kolkata",
         "record_count": len(rows),
         "sha256": sha,
@@ -80,7 +82,12 @@ def _write_phase1_fixture(
     }
     manifest_path = data_dir / "manifests" / manifest_name
     manifest_path.parent.mkdir(parents=True, exist_ok=True)
-    manifest_path.write_text(json.dumps(manifest_payload, indent=2), encoding="utf-8")
+    manifest_bytes = json.dumps(manifest_payload, indent=2).encode("utf-8")
+    manifest_path.write_bytes(manifest_bytes)
+    manifest_sha = hashlib.sha256(manifest_bytes).hexdigest()
+    manifest_path.with_suffix(manifest_path.suffix + ".sha256").write_text(
+        manifest_sha + "\n", encoding="ascii"
+    )
     return manifest_path, raw_path, raw_bytes
 
 
