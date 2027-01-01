@@ -23,6 +23,7 @@ ENDPOINT_TEMPLATE = (
     "/v3/historical-candle/{instrument_key}/minutes/{interval}/{to_date}/{from_date}"
 )
 
+
 def _write_manifest_sidecar(path: Path) -> None:
     manifest_bytes = path.read_bytes()
     path.with_suffix(path.suffix + ".sha256").write_text(
