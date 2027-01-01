@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+
 
 class WilderRSIIndicator:
     """Incremental Wilder RSI over close-to-close changes.
@@ -42,6 +44,17 @@ class WilderRSIIndicator:
         rs = avg_gain / avg_loss
         return 100.0 - (100.0 / (1.0 + rs))
 
+    def clone(self) -> WilderRSIIndicator:
+        """Return an independent copy of this indicator's current state."""
+        copied = WilderRSIIndicator(self._period)
+        copied._prev_close = self._prev_close
+        copied._change_count = self._change_count
+        copied._gain_sum = self._gain_sum
+        copied._loss_sum = self._loss_sum
+        copied._avg_gain = self._avg_gain
+        copied._avg_loss = self._avg_loss
+        return copied
+
     def update(self, close: float) -> float | None:
         """Advance state by one completed candle close and return RSI or ``None``."""
         if self._prev_close is None:
@@ -49,6 +62,8 @@ class WilderRSIIndicator:
             return None
 
         delta = close - self._prev_close
+        if not math.isfinite(delta):
+            raise OverflowError(f"RSI({self._period}) price delta overflowed to non-finite.")
         self._prev_close = close
         gain = delta if delta > 0.0 else 0.0
         loss = -delta if delta < 0.0 else 0.0
@@ -57,12 +72,22 @@ class WilderRSIIndicator:
         if self._avg_gain is None or self._avg_loss is None:
             self._gain_sum += gain
             self._loss_sum += loss
+            if not math.isfinite(self._gain_sum) or not math.isfinite(self._loss_sum):
+                raise OverflowError(f"RSI({self._period}) seed sum overflowed to non-finite.")
             if self._change_count == self._period:
                 self._avg_gain = self._gain_sum / self._period
                 self._avg_loss = self._loss_sum / self._period
-                return self._compute_value(self._avg_gain, self._avg_loss)
+                val = self._compute_value(self._avg_gain, self._avg_loss)
+                if not math.isfinite(val):
+                    raise OverflowError(f"RSI({self._period}) value overflowed to non-finite.")
+                return val
             return None
 
         self._avg_gain = (self._avg_gain * (self._period - 1) + gain) / self._period
         self._avg_loss = (self._avg_loss * (self._period - 1) + loss) / self._period
-        return self._compute_value(self._avg_gain, self._avg_loss)
+        if not math.isfinite(self._avg_gain) or not math.isfinite(self._avg_loss):
+            raise OverflowError(f"RSI({self._period}) average overflowed to non-finite.")
+        val = self._compute_value(self._avg_gain, self._avg_loss)
+        if not math.isfinite(val):
+            raise OverflowError(f"RSI({self._period}) value overflowed to non-finite.")
+        return val

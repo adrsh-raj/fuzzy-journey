@@ -47,13 +47,25 @@ class RealizedVolatilityIndicator:
     def window(self) -> int:
         return self._window
 
+    def clone(self) -> RealizedVolatilityIndicator:
+        """Return an independent copy of this indicator's current state."""
+        copied = RealizedVolatilityIndicator(self._window)
+        copied._prev_close = self._prev_close
+        copied._log_returns = deque(self._log_returns, maxlen=self._window)
+        return copied
+
     def update(self, close: float) -> float | None:
         """Advance state by one completed candle close and return volatility or ``None``."""
         if self._prev_close is None:
             self._prev_close = close
             return None
 
-        log_ret = math.log(close / self._prev_close)
+        ratio = close / self._prev_close
+        if not math.isfinite(ratio) or ratio <= 0.0:
+            raise OverflowError("realized_volatility return ratio overflowed or non-positive.")
+        log_ret = math.log(ratio)
+        if not math.isfinite(log_ret):
+            raise OverflowError("realized_volatility log return overflowed to non-finite.")
         self._prev_close = close
         self._log_returns.append(log_ret)
 
@@ -62,7 +74,10 @@ class RealizedVolatilityIndicator:
 
         mean = sum(self._log_returns) / self._window
         variance = sum((x - mean) ** 2 for x in self._log_returns) / (self._window - 1)
-        return math.sqrt(variance)
+        vol = math.sqrt(variance)
+        if not math.isfinite(vol):
+            raise OverflowError("realized_volatility overflowed to non-finite.")
+        return vol
 
 
 class VolatilityRegimeIndicator:
@@ -94,6 +109,16 @@ class VolatilityRegimeIndicator:
         self._low_percentile = low_percentile
         self._high_percentile = high_percentile
         self._history: deque[float] = deque(maxlen=lookback)
+
+    def clone(self) -> VolatilityRegimeIndicator:
+        """Return an independent copy of this indicator's current state."""
+        copied = VolatilityRegimeIndicator(
+            lookback=self._lookback,
+            low_percentile=self._low_percentile,
+            high_percentile=self._high_percentile,
+        )
+        copied._history = deque(self._history, maxlen=self._lookback)
+        return copied
 
     def update(self, realized_volatility: float | None) -> VolatilityRegime | None:
         """Classify current realized volatility using strictly prior history only."""

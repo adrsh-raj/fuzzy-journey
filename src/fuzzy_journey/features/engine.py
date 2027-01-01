@@ -1,20 +1,33 @@
-"""Pure-Python, strictly causal Phase 3 technical feature engine.
+"""Pure-Python, strictly causal, atomic Phase 3.1 technical feature engine.
 
 Accepts validated Phase 2 :class:`CanonicalCandle` records and produces immutable,
-versioned :class:`FeatureRecord` snapshots with zero database dependency and zero
-look-ahead access by construction.
+versioned :class:`FeatureRecord` snapshots with:
+- Series lineage digest and explicit minimum burn-in readiness (F1).
+- 5-minute IST grid alignment and versioned session-schedule validation (F2).
+- Expected-slot session completeness and causal partial-VWAP visibility (F3).
+- Controlled code-level version provenance and deterministic config hash (F4).
+- Compute-then-commit transactional :meth:`FeatureEngine.step` atomicity (F11).
 """
 
 from __future__ import annotations
 
+import hashlib
+import json
 import math
 from collections.abc import Iterable, Mapping
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from fuzzy_journey.data.canonical.models import CanonicalCandle
 from fuzzy_journey.data.validation.candles import DEFAULT_EXCHANGE_TIMEZONE
-from fuzzy_journey.features.config import FeatureConfig
+from fuzzy_journey.data.validation.schedules import SessionSchedule
+from fuzzy_journey.features.config import (
+    BURN_IN_POLICY_VERSION,
+    FEATURE_ENGINE_VERSION,
+    FEATURE_SCHEMA_VERSION,
+    SERIES_DIGEST_VERSION,
+    FeatureConfig,
+)
 from fuzzy_journey.features.indicators.atr import WilderATRIndicator
 from fuzzy_journey.features.indicators.ema import EMAIndicator
 from fuzzy_journey.features.indicators.returns import ReturnsIndicator
@@ -26,13 +39,18 @@ from fuzzy_journey.features.indicators.volatility import (
 from fuzzy_journey.features.indicators.volume import RollingVolumeIndicator
 from fuzzy_journey.features.indicators.vwap import SessionVWAPProxyIndicator
 from fuzzy_journey.features.models import (
+    CALENDAR_NOT_ASSESSED_WARNING,
     CONTINUOUS_SESSION_CLASS,
     CORPORATE_ACTION_WARNING,
     INTRADAY_GAP_WARNING,
+    MISSING_SESSION_WARNING,
     REQUIRED_EXCHANGE,
     REQUIRED_INTERVAL,
     REQUIRED_SEGMENT,
+    SERIES_BURN_IN_INCOMPLETE_WARNING,
+    SESSION_VWAP_PROXY_PARTIAL_WARNING,
     SESSION_VWAP_PROXY_WARNING,
+    BurnInStatus,
     EmaAlignment,
     FeatureBatchResult,
     FeatureBatchSummary,
@@ -40,9 +58,16 @@ from fuzzy_journey.features.models import (
     FeatureRecord,
     IntradayGap,
 )
+from fuzzy_journey.features.session import (
+    SessionContext,
+    assess_vwap_completeness_so_far,
+    build_completeness_report,
+    validate_grid_and_session,
+)
 
 _EXPECTED_BAR_DURATION = timedelta(minutes=5)
 _EXCHANGE_TZ = ZoneInfo(DEFAULT_EXCHANGE_TIMEZONE)
+_SERIES_DIGEST_DOMAIN = b"fuzzy-journey:feature-series-v1\n"
 
 
 def _parse_utc_timestamp(value: object, field_name: str, index: int) -> datetime:
@@ -70,10 +95,49 @@ def _is_finite_positive_number(value: object) -> bool:
     return math.isfinite(value) and value > 0.0
 
 
+def _canonical_float_token(value: float) -> str:
+    """Return a platform-independent exact round-trip representation for a finite float."""
+    normalized = 0.0 if value == 0.0 else float(value)
+    return format(normalized, ".17g")
+
+
+def _canonical_observation_bytes(candle: CanonicalCandle) -> bytes:
+    """Serialize feature-affecting canonical market observation fields deterministically.
+
+    Intentionally excludes raw-file provenance (``source_raw_sha256``,
+    ``source_record_index``, ``ingested_at_utc``) and mutable ``trading_symbol`` so
+    identical canonical market observations yield the same rolling series digest
+    regardless of which raw artifact delivered them.
+    """
+    payload = {
+        "bar_end_utc": candle.bar_end_utc,
+        "bar_start_utc": candle.bar_start_utc,
+        "close": _canonical_float_token(candle.close),
+        "corporate_action_adjustment_status": candle.corporate_action_adjustment_status,
+        "exchange": candle.exchange,
+        "exchange_local_date": candle.exchange_local_date,
+        "exchange_local_time": candle.exchange_local_time,
+        "high": _canonical_float_token(candle.high),
+        "instrument_key": candle.instrument_key,
+        "interval": candle.interval,
+        "low": _canonical_float_token(candle.low),
+        "open": _canonical_float_token(candle.open),
+        "open_interest": candle.open_interest,
+        "segment": candle.segment,
+        "session_class": candle.session_class,
+        "session_classification_version": candle.session_classification_version,
+        "session_schedule_id": candle.session_schedule_id,
+        "volume": candle.volume,
+    }
+    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True) + "\n"
+    return encoded.encode("utf-8")
+
+
 def _validate_candle(
     candle: object,
     index: int,
-) -> tuple[CanonicalCandle, datetime, datetime]:
+    session_context: SessionContext | None,
+) -> tuple[CanonicalCandle, datetime, datetime, datetime, SessionSchedule]:
     if not isinstance(candle, CanonicalCandle):
         raise FeatureInputError(
             f"Record {index}: expected CanonicalCandle, got {type(candle).__name__}."
@@ -130,6 +194,8 @@ def _validate_candle(
             f"bar_start_utc in {DEFAULT_EXCHANGE_TIMEZONE} ({expected_local_time!r})."
         )
 
+    schedule = validate_grid_and_session(candle, index, ist_start, session_context)
+
     for price_name, price_value in (
         ("open", candle.open),
         ("high", candle.high),
@@ -168,7 +234,7 @@ def _validate_candle(
             f"(got {candle.open_interest!r})."
         )
 
-    return candle, bar_start, bar_end
+    return candle, bar_start, bar_end, ist_start, schedule
 
 
 def _compute_ema_alignment(
@@ -193,18 +259,28 @@ def _compute_atr_normalized_spread(
     fast, slow = (ema_by_period.get(p) for p in spread_periods)
     if fast is None or slow is None or atr is None or atr == 0.0:
         return None
-    return (fast - slow) / atr
+    spread = (fast - slow) / atr
+    if not math.isfinite(spread):
+        raise OverflowError("atr_normalized_ema_spread overflowed to non-finite.")
+    return spread
 
 
 class FeatureEngine:
-    """Strictly causal incremental feature engine for one NSE EQ 5m instrument stream.
+    """Strictly causal, atomic incremental feature engine for one NSE EQ 5m stream.
 
-    Because state advances one completed candle at a time via :meth:`step`, the output
-    for bar ``t`` cannot observe any candle after ``t`` by construction.
+    Because :meth:`step` computes every candidate update on cloned state and swaps
+    state references only after :class:`FeatureRecord` construction succeeds, any
+    validation or calculation failure leaves the engine completely unchanged.
     """
 
-    def __init__(self, config: FeatureConfig | None = None) -> None:
+    def __init__(
+        self,
+        config: FeatureConfig | None = None,
+        *,
+        session_context: SessionContext | None = None,
+    ) -> None:
         self._config = config if config is not None else FeatureConfig()
+        self._session_context = session_context
         self._emas = {p: EMAIndicator(p) for p in self._config.ema_periods}
         self._rsi = WilderRSIIndicator(self._config.rsi_period)
         self._atr = WilderATRIndicator(self._config.atr_period)
@@ -221,31 +297,52 @@ class FeatureEngine:
             high_percentile=self._config.volatility_regime_high_percentile,
         )
 
+        self._hasher = hashlib.sha256(_SERIES_DIGEST_DOMAIN)
         self._count = 0
         self._instrument_key: str | None = None
         self._provider: str | None = None
         self._normalization_version: str | None = None
         self._corporate_action_status: str | None = None
+        self._series_id: str | None = None
+        self._series_start_utc: str | None = None
+        self._vwap_session_start_utc: str | None = None
+        self._vwap_session_bar_count = 0
         self._prev_bar_start: datetime | None = None
         self._prev_bar_end: datetime | None = None
         self._prev_bar_end_str: str | None = None
         self._prev_local_date: str | None = None
         self._intraday_gaps: list[IntradayGap] = []
+        self._observed_by_date: dict[date, frozenset[datetime]] = {}
+        self._schedules_by_date: dict[date, SessionSchedule] = {}
 
     @property
     def config(self) -> FeatureConfig:
         return self._config
 
-    def step(self, candle: CanonicalCandle) -> FeatureRecord:
-        """Validate and process the next completed continuous candle causally."""
-        index = self._count
-        validated, bar_start, bar_end = _validate_candle(candle, index)
+    @property
+    def session_context(self) -> SessionContext | None:
+        return self._session_context
 
+    def step(self, candle: CanonicalCandle) -> FeatureRecord:
+        """Validate and atomically advance the engine by one completed continuous candle."""
+        index = self._count
+        validated, bar_start, bar_end, ist_start, schedule = _validate_candle(
+            candle,
+            index,
+            self._session_context,
+        )
+
+        # Read-only stream consistency and ordering checks.
         if self._instrument_key is None:
-            self._instrument_key = validated.instrument_key
-            self._provider = validated.provider
-            self._normalization_version = validated.normalization_version
-            self._corporate_action_status = validated.corporate_action_adjustment_status
+            next_instrument_key = validated.instrument_key
+            next_provider = validated.provider
+            next_normalization_version = validated.normalization_version
+            next_corporate_action_status = validated.corporate_action_adjustment_status
+            next_series_id = (
+                f"{validated.instrument_key}:{validated.interval}:"
+                f"{validated.normalization_version}:{validated.corporate_action_adjustment_status}"
+            )
+            next_series_start_utc = validated.bar_start_utc
         else:
             if validated.instrument_key != self._instrument_key:
                 raise FeatureInputError(
@@ -269,6 +366,16 @@ class FeatureEngine:
                     f"{validated.corporate_action_adjustment_status!r}; "
                     f"expected {self._corporate_action_status!r}."
                 )
+            next_instrument_key = self._instrument_key
+            next_provider = self._provider or validated.provider
+            next_normalization_version = (
+                self._normalization_version or validated.normalization_version
+            )
+            next_corporate_action_status = (
+                self._corporate_action_status or validated.corporate_action_adjustment_status
+            )
+            next_series_id = self._series_id or ""
+            next_series_start_utc = self._series_start_utc or validated.bar_start_utc
 
         if self._prev_bar_start is not None:
             if bar_start == self._prev_bar_start:
@@ -286,7 +393,19 @@ class FeatureEngine:
                 f"before previous bar_end_utc {self._prev_bar_end_str!r}."
             )
 
+        # Compute-then-commit: run every calculation on cloned state only.
+        work_emas = {p: ind.clone() for p, ind in self._emas.items()}
+        work_rsi = self._rsi.clone()
+        work_atr = self._atr.clone()
+        work_vwap = self._vwap.clone()
+        work_volume = self._volume.clone()
+        work_returns = self._returns.clone()
+        work_realized_vol = self._realized_vol.clone()
+        work_vol_regime = self._vol_regime.clone()
+        work_hasher = self._hasher.copy()
+
         preceding_intraday_gap = False
+        new_gap: IntradayGap | None = None
         if (
             self._prev_local_date == validated.exchange_local_date
             and self._prev_bar_end is not None
@@ -297,38 +416,45 @@ class FeatureEngine:
             delta_seconds = int((bar_start - self._prev_bar_end).total_seconds())
             missing_minutes = delta_seconds // 60
             missing_bars: int | None = delta_seconds // 300 if delta_seconds % 300 == 0 else None
-            self._intraday_gaps.append(
-                IntradayGap(
-                    exchange_local_date=validated.exchange_local_date,
-                    previous_bar_end_utc=self._prev_bar_end_str,
-                    next_bar_start_utc=validated.bar_start_utc,
-                    missing_minutes=missing_minutes,
-                    missing_bar_count=missing_bars,
-                )
+            new_gap = IntradayGap(
+                exchange_local_date=validated.exchange_local_date,
+                previous_bar_end_utc=self._prev_bar_end_str,
+                next_bar_start_utc=validated.bar_start_utc,
+                missing_minutes=missing_minutes,
+                missing_bar_count=missing_bars,
             )
 
-        self._prev_bar_start = bar_start
-        self._prev_bar_end = bar_end
-        self._prev_bar_end_str = validated.bar_end_utc
-        self._prev_local_date = validated.exchange_local_date
-        self._count += 1
+        bar_date = ist_start.date()
+        prior_observed = self._observed_by_date.get(bar_date, frozenset())
+        opening_gap, missing_so_far, vwap_completeness_so_far = assess_vwap_completeness_so_far(
+            bar_date,
+            ist_start,
+            prior_observed,
+            schedule,
+            _EXCHANGE_TZ,
+        )
 
-        ema_by_period = {
-            p: indicator.update(validated.close) for p, indicator in self._emas.items()
-        }
-        rsi = self._rsi.update(validated.close)
-        atr = self._atr.update(validated.high, validated.low, validated.close)
-        session_vwap_proxy = self._vwap.update(
+        if self._prev_local_date != validated.exchange_local_date:
+            next_vwap_start = validated.bar_start_utc
+            next_vwap_count = 1
+        else:
+            next_vwap_start = self._vwap_session_start_utc or validated.bar_start_utc
+            next_vwap_count = self._vwap_session_bar_count + 1
+
+        ema_by_period = {p: ind.update(validated.close) for p, ind in work_emas.items()}
+        rsi = work_rsi.update(validated.close)
+        atr = work_atr.update(validated.high, validated.low, validated.close)
+        session_vwap_proxy = work_vwap.update(
             validated.exchange_local_date,
             validated.high,
             validated.low,
             validated.close,
             validated.volume,
         )
-        volume_sma, relative_volume = self._volume.update(validated.volume)
-        pct_returns, log_returns = self._returns.update(validated.close)
-        realized_volatility = self._realized_vol.update(validated.close)
-        volatility_regime = self._vol_regime.update(realized_volatility)
+        volume_sma, relative_volume = work_volume.update(validated.volume)
+        pct_returns, log_returns = work_returns.update(validated.close)
+        realized_volatility = work_realized_vol.update(validated.close)
+        volatility_regime = work_vol_regime.update(realized_volatility)
         ema_alignment = _compute_ema_alignment(ema_by_period, self._config.ema_alignment_periods)
         atr_normalized_ema_spread = _compute_atr_normalized_spread(
             ema_by_period,
@@ -336,13 +462,31 @@ class FeatureEngine:
             atr,
         )
 
+        work_hasher.update(_canonical_observation_bytes(validated))
+        series_input_digest = work_hasher.hexdigest()
+        next_count = self._count + 1
+        burn_in_min = self._config.effective_min_burn_in_bars
+        burn_in_ready = next_count >= burn_in_min
+        burn_in_status: BurnInStatus = "READY" if burn_in_ready else "BURNING_IN"
+        cal_status = (
+            self._session_context.calendar_validation_status
+            if self._session_context is not None
+            else "NOT_ASSESSED"
+        )
+
         record_warnings: list[str] = []
         if validated.corporate_action_adjustment_status == "unconfirmed":
             record_warnings.append(CORPORATE_ACTION_WARNING)
         if preceding_intraday_gap:
             record_warnings.append(INTRADAY_GAP_WARNING)
+        if not burn_in_ready:
+            record_warnings.append(SERIES_BURN_IN_INCOMPLETE_WARNING)
+        if vwap_completeness_so_far == "PARTIAL_SO_FAR":
+            record_warnings.append(SESSION_VWAP_PROXY_PARTIAL_WARNING)
+        if cal_status == "NOT_ASSESSED":
+            record_warnings.append(CALENDAR_NOT_ASSESSED_WARNING)
 
-        return FeatureRecord(
+        record = FeatureRecord(
             exchange=validated.exchange,
             segment=validated.segment,
             instrument_key=validated.instrument_key,
@@ -363,8 +507,24 @@ class FeatureEngine:
             normalization_version=validated.normalization_version,
             canonical_schema_version=validated.schema_version,
             corporate_action_adjustment_status=validated.corporate_action_adjustment_status,
-            feature_schema_version=self._config.feature_schema_version,
-            feature_engine_version=self._config.feature_engine_version,
+            feature_schema_version=FEATURE_SCHEMA_VERSION,
+            feature_engine_version=FEATURE_ENGINE_VERSION,
+            config_hash=self._config.config_hash,
+            series_id=next_series_id,
+            series_start_utc=next_series_start_utc,
+            series_bar_count=next_count,
+            series_input_digest=series_input_digest,
+            series_digest_version=SERIES_DIGEST_VERSION,
+            vwap_session_start_utc=next_vwap_start,
+            vwap_session_bar_count=next_vwap_count,
+            burn_in_policy_version=BURN_IN_POLICY_VERSION,
+            burn_in_min_bars=burn_in_min,
+            burn_in_ready=burn_in_ready,
+            burn_in_status=burn_in_status,
+            calendar_validation_status=cal_status,
+            vwap_session_opening_gap=opening_gap,
+            vwap_session_missing_slots_so_far=missing_so_far,
+            vwap_session_completeness_so_far=vwap_completeness_so_far,
             rsi=rsi,
             atr=atr,
             session_vwap_proxy=session_vwap_proxy,
@@ -382,13 +542,63 @@ class FeatureEngine:
             log_returns=log_returns,
         )
 
+        # Atomic commit block: reference assignments only, zero fallible operations.
+        self._emas = work_emas
+        self._rsi = work_rsi
+        self._atr = work_atr
+        self._vwap = work_vwap
+        self._volume = work_volume
+        self._returns = work_returns
+        self._realized_vol = work_realized_vol
+        self._vol_regime = work_vol_regime
+        self._hasher = work_hasher
+        self._instrument_key = next_instrument_key
+        self._provider = next_provider
+        self._normalization_version = next_normalization_version
+        self._corporate_action_status = next_corporate_action_status
+        self._series_id = next_series_id
+        self._series_start_utc = next_series_start_utc
+        self._vwap_session_start_utc = next_vwap_start
+        self._vwap_session_bar_count = next_vwap_count
+        self._prev_bar_start = bar_start
+        self._prev_bar_end = bar_end
+        self._prev_bar_end_str = validated.bar_end_utc
+        self._prev_local_date = validated.exchange_local_date
+        self._count = next_count
+        if new_gap is not None:
+            self._intraday_gaps.append(new_gap)
+        self._observed_by_date[bar_date] = prior_observed | {ist_start}
+        self._schedules_by_date[bar_date] = schedule
+
+        return record
+
     def build_summary(self) -> FeatureBatchSummary:
-        """Build an immutable audit summary for all candles processed so far."""
+        """Build an immutable audit summary for all candles committed so far."""
+        completeness = build_completeness_report(
+            self._observed_by_date,
+            self._schedules_by_date,
+            self._session_context,
+            _EXCHANGE_TZ,
+        )
         batch_warnings: list[str] = [SESSION_VWAP_PROXY_WARNING]
         if self._corporate_action_status == "unconfirmed":
             batch_warnings.append(CORPORATE_ACTION_WARNING)
         if self._intraday_gaps:
             batch_warnings.append(INTRADAY_GAP_WARNING)
+        if self._count > 0 and self._count < self._config.effective_min_burn_in_bars:
+            batch_warnings.append(SERIES_BURN_IN_INCOMPLETE_WARNING)
+        if completeness.calendar_validation_status == "NOT_ASSESSED":
+            batch_warnings.append(CALENDAR_NOT_ASSESSED_WARNING)
+        if completeness.missing_trading_dates:
+            batch_warnings.append(MISSING_SESSION_WARNING)
+        has_partial_observed = any(
+            s.observed_slot_count > 0
+            and (s.missing_opening_slots or s.missing_interior_slots or s.missing_closing_slots)
+            for s in completeness.sessions
+        )
+        if has_partial_observed:
+            batch_warnings.append(SESSION_VWAP_PROXY_PARTIAL_WARNING)
+
         return FeatureBatchSummary(
             instrument_key=self._instrument_key,
             input_count=self._count,
@@ -397,8 +607,14 @@ class FeatureEngine:
             intraday_gaps=tuple(self._intraday_gaps),
             corporate_action_adjustment_status=self._corporate_action_status,
             normalization_version=self._normalization_version,
-            feature_schema_version=self._config.feature_schema_version,
-            feature_engine_version=self._config.feature_engine_version,
+            feature_schema_version=FEATURE_SCHEMA_VERSION,
+            feature_engine_version=FEATURE_ENGINE_VERSION,
+            config_hash=self._config.config_hash,
+            burn_in_policy_version=BURN_IN_POLICY_VERSION,
+            burn_in_min_bars=self._config.effective_min_burn_in_bars,
+            series_digest_version=SERIES_DIGEST_VERSION,
+            calendar_validation_status=completeness.calendar_validation_status,
+            session_completeness=completeness,
             config=self._config,
             warnings=tuple(batch_warnings),
         )
@@ -408,9 +624,10 @@ def compute_feature_batch(
     candles: Iterable[CanonicalCandle],
     *,
     config: FeatureConfig | None = None,
+    session_context: SessionContext | None = None,
 ) -> FeatureBatchResult:
-    """Compute immutable feature records and a gap/warning audit summary causally."""
-    engine = FeatureEngine(config=config)
+    """Compute immutable feature records and a lineage/completeness summary causally."""
+    engine = FeatureEngine(config=config, session_context=session_context)
     records = tuple(engine.step(candle) for candle in candles)
     return FeatureBatchResult(records=records, summary=engine.build_summary())
 
@@ -419,6 +636,7 @@ def compute_features(
     candles: Iterable[CanonicalCandle],
     *,
     config: FeatureConfig | None = None,
+    session_context: SessionContext | None = None,
 ) -> tuple[FeatureRecord, ...]:
     """Compute immutable feature records from canonical 5m continuous candles."""
-    return compute_feature_batch(candles, config=config).records
+    return compute_feature_batch(candles, config=config, session_context=session_context).records

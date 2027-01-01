@@ -30,6 +30,12 @@ class ReturnsIndicator:
     def horizons(self) -> tuple[int, ...]:
         return self._horizons
 
+    def clone(self) -> ReturnsIndicator:
+        """Return an independent copy of this indicator's current state."""
+        copied = ReturnsIndicator(self._horizons)
+        copied._closes = deque(self._closes, maxlen=self._horizons[-1] + 1)
+        return copied
+
     def update(self, close: float) -> tuple[dict[int, float | None], dict[int, float | None]]:
         """Advance state by one completed candle close.
 
@@ -43,8 +49,14 @@ class ReturnsIndicator:
             if available > h:
                 prev_close = self._closes[-1 - h]
                 ratio = close / prev_close
-                pct_returns[h] = ratio - 1.0
-                log_returns[h] = math.log(ratio)
+                if not math.isfinite(ratio) or ratio <= 0.0:
+                    raise OverflowError(f"return ratio (h={h}) overflowed or became non-positive.")
+                pct_val = ratio - 1.0
+                log_val = math.log(ratio)
+                if not math.isfinite(pct_val) or not math.isfinite(log_val):
+                    raise OverflowError(f"return value (h={h}) overflowed to non-finite.")
+                pct_returns[h] = pct_val
+                log_returns[h] = log_val
             else:
                 pct_returns[h] = None
                 log_returns[h] = None

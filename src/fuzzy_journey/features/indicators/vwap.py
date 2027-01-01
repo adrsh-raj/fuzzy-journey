@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+
 
 class SessionVWAPProxyIndicator:
     """Incremental session VWAP proxy using bar typical price and volume.
@@ -23,6 +25,14 @@ class SessionVWAPProxyIndicator:
         self._cum_tp_volume = 0.0
         self._cum_volume = 0
 
+    def clone(self) -> SessionVWAPProxyIndicator:
+        """Return an independent copy of this indicator's current state."""
+        copied = SessionVWAPProxyIndicator()
+        copied._current_date = self._current_date
+        copied._cum_tp_volume = self._cum_tp_volume
+        copied._cum_volume = self._cum_volume
+        return copied
+
     def update(
         self,
         exchange_local_date: str,
@@ -39,9 +49,19 @@ class SessionVWAPProxyIndicator:
 
         if volume > 0:
             typical_price = (high + low + close) / 3.0
-            self._cum_tp_volume += typical_price * volume
+            if not math.isfinite(typical_price):
+                raise OverflowError("session_vwap_proxy typical_price overflowed to non-finite.")
+            weighted = typical_price * volume
+            if not math.isfinite(weighted):
+                raise OverflowError("session_vwap_proxy weighted price overflowed to non-finite.")
+            self._cum_tp_volume += weighted
+            if not math.isfinite(self._cum_tp_volume):
+                raise OverflowError("session_vwap_proxy cumulative sum overflowed to non-finite.")
             self._cum_volume += volume
 
         if self._cum_volume == 0:
             return None
-        return self._cum_tp_volume / self._cum_volume
+        value = self._cum_tp_volume / self._cum_volume
+        if not math.isfinite(value):
+            raise OverflowError("session_vwap_proxy value overflowed to non-finite.")
+        return value

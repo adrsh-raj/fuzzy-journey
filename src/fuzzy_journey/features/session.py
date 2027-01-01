@@ -1,0 +1,541 @@
+"""Versioned 5-minute grid, session schedule, and completeness helpers (Phase 3.1).
+
+Reuses Phase 1/2 :class:`ExchangeCalendar` and :mod:`fuzzy_journey.data.validation.schedules`
+directly so feature-engine session checks never duplicate or contradict canonical CAS
+classification rules.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from datetime import UTC, date, datetime, timedelta
+from types import MappingProxyType
+from typing import Literal
+from zoneinfo import ZoneInfo
+
+from fuzzy_journey.data.canonical.models import CanonicalCandle
+from fuzzy_journey.data.validation.candles import ExchangeCalendar
+from fuzzy_journey.data.validation.schedules import (
+    NSE_EQ_CAS_FROM_2026_12_07_V1,
+    NSE_EQ_CAS_PRE_2026_12_07_V1,
+    NSE_EQ_NON_CAS_V1,
+    NSE_EQ_PRE_CAS_V2,
+    NSE_EQ_UNCONFIRMED_CAS_LEGACY_V2,
+    NSE_EQ_UNCONFIRMED_CAS_REVISED_V2,
+    SESSION_CLASS_CONTINUOUS,
+    SESSION_CLASSIFICATION_VERSION,
+    SessionSchedule,
+    classify_bar_time,
+    resolve_session_schedule,
+)
+from fuzzy_journey.features.models import (
+    CalendarValidationStatus,
+    FeatureInputError,
+    SessionCompleteness,
+    SessionCompletenessReport,
+)
+
+BAR_INTERVAL_MINUTES = 5
+_BAR_DURATION = timedelta(minutes=BAR_INTERVAL_MINUTES)
+
+SessionStatus = Literal[
+    "COMPLETE",
+    "INCOMPLETE",
+    "IN_PROGRESS",
+    "IN_PROGRESS_INCOMPLETE",
+    "MISSING_SESSION",
+    "NOT_ASSESSED",
+]
+BatchCompletenessStatus = Literal[
+    "COMPLETE",
+    "INCOMPLETE",
+    "IN_PROGRESS",
+    "MISSING_SESSIONS",
+    "NOT_ASSESSED",
+]
+
+_BUILTIN_REGULAR_SCHEDULES: Mapping[str, SessionSchedule] = MappingProxyType(
+    {
+        schedule.schedule_id: schedule
+        for schedule in (
+            NSE_EQ_PRE_CAS_V2,
+            NSE_EQ_NON_CAS_V1,
+            NSE_EQ_CAS_PRE_2026_12_07_V1,
+            NSE_EQ_CAS_FROM_2026_12_07_V1,
+            NSE_EQ_UNCONFIRMED_CAS_LEGACY_V2,
+            NSE_EQ_UNCONFIRMED_CAS_REVISED_V2,
+        )
+    }
+)
+
+
+def _freeze_calendar(calendar: ExchangeCalendar | None) -> ExchangeCalendar | None:
+    if calendar is None:
+        return None
+    if not isinstance(calendar, ExchangeCalendar):
+        raise TypeError(
+            f"calendar must be ExchangeCalendar | None (got {type(calendar).__name__})."
+        )
+    return ExchangeCalendar(
+        holidays=frozenset(calendar.holidays),
+        known_trading_dates=(
+            frozenset(calendar.known_trading_dates)
+            if calendar.known_trading_dates is not None
+            else None
+        ),
+        special_sessions=MappingProxyType(dict(calendar.special_sessions)),
+        calendar_complete=bool(calendar.calendar_complete),
+    )
+
+
+@dataclass(frozen=True)
+class SessionContext:
+    """Optional immutable calendar and completeness boundary for Phase 3.1 validation.
+
+    When omitted (or when ``calendar`` lacks ``calendar_complete=True`` /
+    ``known_trading_dates``), the engine still validates 5-minute IST grid alignment,
+    built-in versioned schedule ID/version/date-window/bar-time bounds, and rejects
+    weekends without an explicit special session, while reporting
+    ``calendar_validation_status = "NOT_ASSESSED"``.
+    """
+
+    calendar: ExchangeCalendar | None = None
+    expected_from_date: date | None = None
+    expected_to_date: date | None = None
+    session_complete_as_of_utc: datetime | None = None
+    cas_eligible: bool | None = None
+    cas_eligible_as_of_date: date | None = None
+    historical_cas_eligibility_confirmed: bool = False
+    special_schedules: Mapping[date, SessionSchedule] = field(
+        default_factory=lambda: MappingProxyType({})
+    )
+    quarantined_slots_by_date: Mapping[date, tuple[str, ...]] = field(
+        default_factory=lambda: MappingProxyType({})
+    )
+
+    def __post_init__(self) -> None:
+        frozen_cal = _freeze_calendar(self.calendar)
+        object.__setattr__(self, "calendar", frozen_cal)
+
+        if (
+            self.expected_from_date is not None
+            and self.expected_to_date is not None
+            and self.expected_from_date > self.expected_to_date
+        ):
+            raise ValueError(
+                f"expected_from_date ({self.expected_from_date}) must be <= "
+                f"expected_to_date ({self.expected_to_date})."
+            )
+
+        if self.session_complete_as_of_utc is not None:
+            as_of = self.session_complete_as_of_utc
+            if as_of.tzinfo is None or as_of.utcoffset() != timedelta(0):
+                raise ValueError("session_complete_as_of_utc must be timezone-aware UTC (+00:00).")
+
+        if self.cas_eligible is not None and not isinstance(self.cas_eligible, bool):
+            raise TypeError(
+                f"cas_eligible must be bool | None (got {type(self.cas_eligible).__name__})."
+            )
+
+        copied_special: dict[date, SessionSchedule] = {}
+        for day, sched in self.special_schedules.items():
+            if not isinstance(day, date) or isinstance(day, datetime):
+                raise TypeError(f"special_schedules key must be datetime.date (got {day!r}).")
+            if not isinstance(sched, SessionSchedule):
+                raise TypeError(
+                    f"special_schedules value must be SessionSchedule (got {type(sched).__name__})."
+                )
+            if sched.continuous_end < sched.continuous_start:
+                raise ValueError(
+                    f"special schedule '{sched.schedule_id}' continuous_end precedes start."
+                )
+            copied_special[day] = sched
+        object.__setattr__(self, "special_schedules", MappingProxyType(copied_special))
+
+        copied_q: dict[date, tuple[str, ...]] = {}
+        for day, slots in self.quarantined_slots_by_date.items():
+            if not isinstance(day, date) or isinstance(day, datetime):
+                raise TypeError(
+                    f"quarantined_slots_by_date key must be datetime.date (got {day!r})."
+                )
+            copied_q[day] = tuple(sorted(set(slots)))
+        object.__setattr__(self, "quarantined_slots_by_date", MappingProxyType(copied_q))
+
+    @property
+    def is_calendar_authoritative(self) -> bool:
+        """True only when a trusted calendar establishes holidays/trading dates."""
+        if self.calendar is None:
+            return False
+        return self.calendar.calendar_complete or self.calendar.known_trading_dates is not None
+
+    @property
+    def calendar_validation_status(self) -> CalendarValidationStatus:
+        """Return ``'VALIDATED'`` for authoritative calendars, else ``'NOT_ASSESSED'``."""
+        return "VALIDATED" if self.is_calendar_authoritative else "NOT_ASSESSED"
+
+
+def _is_expected_trading_day(day: date, session_context: SessionContext) -> bool:
+    if day in session_context.special_schedules:
+        return True
+    cal = session_context.calendar
+    if cal is not None and day in cal.special_sessions:
+        return True
+    if cal is not None and cal.known_trading_dates is not None:
+        return day in cal.known_trading_dates and day not in cal.holidays
+    holidays = cal.holidays if cal is not None else frozenset()
+    return day.weekday() < 5 and day not in holidays
+
+
+def _resolve_expected_schedule(day: date, session_context: SessionContext) -> SessionSchedule:
+    if day in session_context.special_schedules:
+        return session_context.special_schedules[day]
+    cal = session_context.calendar
+    special_bounds = cal.special_sessions.get(day) if cal is not None else None
+    resolved = resolve_session_schedule(
+        day,
+        cas_eligible=session_context.cas_eligible,
+        cas_eligible_as_of_date=session_context.cas_eligible_as_of_date,
+        historical_cas_eligibility_confirmed=session_context.historical_cas_eligibility_confirmed,
+        special_session_bounds=special_bounds,
+    )
+    return resolved.schedule
+
+
+def validate_grid_and_session(
+    candle: CanonicalCandle,
+    index: int,
+    ist_start: datetime,
+    session_context: SessionContext | None,
+) -> SessionSchedule:
+    """Validate 5-minute IST bar-grid alignment and versioned session schedule membership."""
+    if (
+        ist_start.minute % BAR_INTERVAL_MINUTES != 0
+        or ist_start.second != 0
+        or ist_start.microsecond != 0
+    ):
+        raise FeatureInputError(
+            f"Record {index}: bar_start_utc ({candle.bar_start_utc}) is not aligned to the "
+            f"{BAR_INTERVAL_MINUTES}-minute Asia/Kolkata bar-start grid "
+            f"(got {ist_start.time().isoformat()})."
+        )
+
+    bar_date = ist_start.date()
+    bar_time = ist_start.timetz().replace(tzinfo=None)
+    ctx = session_context
+
+    # 1. Explicit versioned special-session schedule in SessionContext.
+    if ctx is not None and bar_date in ctx.special_schedules:
+        special = ctx.special_schedules[bar_date]
+        if candle.session_classification_version != special.version:
+            raise FeatureInputError(
+                f"Record {index}: session_classification_version "
+                f"{candle.session_classification_version!r} does not match special schedule "
+                f"version {special.version!r} for {bar_date.isoformat()}."
+            )
+        if candle.session_schedule_id != special.schedule_id:
+            raise FeatureInputError(
+                f"Record {index}: session_schedule_id {candle.session_schedule_id!r} does not "
+                f"match special schedule {special.schedule_id!r} for {bar_date.isoformat()}."
+            )
+        if classify_bar_time(bar_time, special) != SESSION_CLASS_CONTINUOUS:
+            raise FeatureInputError(
+                f"Record {index}: local time {bar_time.isoformat()} is outside continuous window "
+                f"of special schedule {special.schedule_id!r} ({bar_date.isoformat()})."
+            )
+        return special
+
+    # 2. Explicit Phase 2 ExchangeCalendar.special_sessions entry.
+    if ctx is not None and ctx.calendar is not None and bar_date in ctx.calendar.special_sessions:
+        resolved = resolve_session_schedule(
+            bar_date,
+            cas_eligible=ctx.cas_eligible,
+            cas_eligible_as_of_date=ctx.cas_eligible_as_of_date,
+            historical_cas_eligibility_confirmed=ctx.historical_cas_eligibility_confirmed,
+            special_session_bounds=ctx.calendar.special_sessions[bar_date],
+        )
+        schedule = resolved.schedule
+        if candle.session_classification_version != schedule.version:
+            raise FeatureInputError(
+                f"Record {index}: session_classification_version "
+                f"{candle.session_classification_version!r} does not match expected "
+                f"{schedule.version!r}."
+            )
+        if candle.session_schedule_id != schedule.schedule_id:
+            raise FeatureInputError(
+                f"Record {index}: session_schedule_id {candle.session_schedule_id!r} does not "
+                f"match expected {schedule.schedule_id!r} for special session "
+                f"{bar_date.isoformat()}."
+            )
+        if classify_bar_time(bar_time, schedule) != SESSION_CLASS_CONTINUOUS:
+            raise FeatureInputError(
+                f"Record {index}: local time {bar_time.isoformat()} is outside continuous window "
+                f"of special session {schedule.schedule_id!r} ({bar_date.isoformat()})."
+            )
+        return schedule
+
+    # 3. Built-in versioned regular/CAS schedules (never allow spoofed special overrides).
+    if candle.session_classification_version != SESSION_CLASSIFICATION_VERSION:
+        raise FeatureInputError(
+            f"Record {index}: unsupported session_classification_version "
+            f"{candle.session_classification_version!r}; expected "
+            f"{SESSION_CLASSIFICATION_VERSION!r}."
+        )
+
+    if candle.session_schedule_id == "special_session_override_v2":
+        raise FeatureInputError(
+            f"Record {index}: session_schedule_id 'special_session_override_v2' requires an "
+            f"explicit special-session entry in SessionContext for {bar_date.isoformat()}."
+        )
+
+    builtin = _BUILTIN_REGULAR_SCHEDULES.get(candle.session_schedule_id)
+    if builtin is None:
+        raise FeatureInputError(
+            f"Record {index}: unknown session_schedule_id {candle.session_schedule_id!r}."
+        )
+
+    if builtin.effective_from is not None and bar_date < builtin.effective_from:
+        raise FeatureInputError(
+            f"Record {index}: date {bar_date.isoformat()} precedes effective_from "
+            f"{builtin.effective_from.isoformat()} of schedule {builtin.schedule_id!r}."
+        )
+    if builtin.effective_to is not None and bar_date > builtin.effective_to:
+        raise FeatureInputError(
+            f"Record {index}: date {bar_date.isoformat()} exceeds effective_to "
+            f"{builtin.effective_to.isoformat()} of schedule {builtin.schedule_id!r}."
+        )
+
+    cal = ctx.calendar if ctx is not None else None
+    if cal is not None:
+        if bar_date in cal.holidays:
+            raise FeatureInputError(
+                f"Record {index}: date {bar_date.isoformat()} is marked closed/holiday in calendar."
+            )
+        if cal.known_trading_dates is not None and bar_date not in cal.known_trading_dates:
+            raise FeatureInputError(
+                f"Record {index}: date {bar_date.isoformat()} is not in known_trading_dates."
+            )
+        if cal.known_trading_dates is None and bar_date.weekday() >= 5:
+            raise FeatureInputError(
+                f"Record {index}: weekend date {bar_date.isoformat()} is not permitted without "
+                "an explicit special-session schedule in SessionContext."
+            )
+    elif bar_date.weekday() >= 5:
+        raise FeatureInputError(
+            f"Record {index}: weekend date {bar_date.isoformat()} is not permitted without "
+            "an explicit special-session schedule in SessionContext."
+        )
+
+    if ctx is not None and (
+        ctx.cas_eligible is not None
+        or ctx.cas_eligible_as_of_date is not None
+        or ctx.historical_cas_eligibility_confirmed
+    ):
+        expected = _resolve_expected_schedule(bar_date, ctx)
+        if candle.session_schedule_id != expected.schedule_id:
+            raise FeatureInputError(
+                f"Record {index}: session_schedule_id {candle.session_schedule_id!r} conflicts "
+                f"with expected schedule {expected.schedule_id!r} for {bar_date.isoformat()}."
+            )
+
+    if classify_bar_time(bar_time, builtin) != SESSION_CLASS_CONTINUOUS:
+        raise FeatureInputError(
+            f"Record {index}: local time {bar_time.isoformat()} is outside continuous session "
+            f"({builtin.continuous_start.isoformat()}-{builtin.continuous_end.isoformat()}) "
+            f"for schedule {builtin.schedule_id!r}."
+        )
+    return builtin
+
+
+def expected_continuous_slots(
+    trading_date: date,
+    schedule: SessionSchedule,
+    tz: ZoneInfo,
+) -> tuple[datetime, ...]:
+    """Enumerate expected 5-minute bar-start IST timestamps for one continuous session."""
+    current = datetime.combine(trading_date, schedule.continuous_start, tzinfo=tz)
+    stop = datetime.combine(trading_date, schedule.continuous_end, tzinfo=tz)
+    slots: list[datetime] = []
+    while current <= stop:
+        slots.append(current)
+        current += _BAR_DURATION
+    return tuple(slots)
+
+
+def assess_vwap_completeness_so_far(
+    trading_date: date,
+    bar_start_ist: datetime,
+    observed_prior_ist: frozenset[datetime],
+    schedule: SessionSchedule,
+    tz: ZoneInfo,
+) -> tuple[bool, int, Literal["COMPLETE_SO_FAR", "PARTIAL_SO_FAR"]]:
+    """Causally check missing expected continuous slots strictly before ``bar_start_ist``.
+
+    Never inspects future slots after ``bar_start_ist``, preserving zero look-ahead.
+    Returns ``(opening_gap, missing_slots_before_current, status_so_far)``.
+    """
+    expected = expected_continuous_slots(trading_date, schedule, tz)
+    prior_expected = [slot for slot in expected if slot < bar_start_ist]
+    missing_prior = [slot for slot in prior_expected if slot not in observed_prior_ist]
+    opening_gap = bool(prior_expected) and len(observed_prior_ist) == 0
+    status: Literal["COMPLETE_SO_FAR", "PARTIAL_SO_FAR"] = (
+        "PARTIAL_SO_FAR" if missing_prior else "COMPLETE_SO_FAR"
+    )
+    return opening_gap, len(missing_prior), status
+
+
+def _split_elapsed_and_future(
+    slots: tuple[datetime, ...],
+    complete_as_of_utc: datetime | None,
+) -> tuple[tuple[datetime, ...], tuple[datetime, ...]]:
+    if complete_as_of_utc is None:
+        return slots, ()
+    elapsed: list[datetime] = []
+    future: list[datetime] = []
+    for slot in slots:
+        slot_end_utc = slot.astimezone(UTC) + _BAR_DURATION
+        if slot_end_utc <= complete_as_of_utc:
+            elapsed.append(slot)
+        else:
+            future.append(slot)
+    return tuple(elapsed), tuple(future)
+
+
+def _date_span(start: date, end: date) -> list[date]:
+    days: list[date] = []
+    current = start
+    while current <= end:
+        days.append(current)
+        current += timedelta(days=1)
+    return days
+
+
+def build_completeness_report(
+    observed_by_date: Mapping[date, frozenset[datetime]],
+    schedules_by_date: Mapping[date, SessionSchedule],
+    session_context: SessionContext | None,
+    tz: ZoneInfo,
+) -> SessionCompletenessReport:
+    """Build an auditable expected-slot completeness report without fabricating bars."""
+    ctx = session_context if session_context is not None else SessionContext()
+    authoritative = ctx.is_calendar_authoritative
+    cal_status: CalendarValidationStatus = ctx.calendar_validation_status
+    complete_as_of = ctx.session_complete_as_of_utc
+
+    observed_dates = sorted(observed_by_date)
+    eval_dates: list[date] = []
+    seen: set[date] = set()
+
+    if authoritative:
+        range_start = ctx.expected_from_date or (observed_dates[0] if observed_dates else None)
+        range_end = ctx.expected_to_date or (observed_dates[-1] if observed_dates else None)
+        if range_start is not None and range_end is not None and range_start <= range_end:
+            for day in _date_span(range_start, range_end):
+                if _is_expected_trading_day(day, ctx):
+                    eval_dates.append(day)
+                    seen.add(day)
+    for day in observed_dates:
+        if day not in seen:
+            eval_dates.append(day)
+            seen.add(day)
+    eval_dates.sort()
+
+    sessions: list[SessionCompleteness] = []
+    missing_trading_dates: list[str] = []
+
+    for day in eval_dates:
+        schedule = schedules_by_date.get(day)
+        if schedule is None:
+            schedule = _resolve_expected_schedule(day, ctx)
+        expected = expected_continuous_slots(day, schedule, tz)
+        elapsed, future = _split_elapsed_and_future(expected, complete_as_of)
+        observed = observed_by_date.get(day, frozenset())
+        quarantined = ctx.quarantined_slots_by_date.get(day, ())
+
+        if not observed:
+            if not elapsed and future:
+                status: SessionStatus = "IN_PROGRESS"
+            elif authoritative:
+                status = "MISSING_SESSION"
+                missing_trading_dates.append(day.isoformat())
+            else:
+                status = "NOT_ASSESSED"
+            sessions.append(
+                SessionCompleteness(
+                    exchange_local_date=day.isoformat(),
+                    schedule_id=schedule.schedule_id,
+                    schedule_version=schedule.version,
+                    expected_slot_count=len(expected),
+                    observed_slot_count=0,
+                    missing_opening_slots=(),
+                    missing_interior_slots=(),
+                    missing_closing_slots=(),
+                    future_pending_slots=tuple(s.isoformat() for s in future),
+                    quarantined_or_unclassified_slots=quarantined,
+                    status=status,
+                )
+            )
+            continue
+
+        first_obs = min(observed)
+        last_obs = max(observed)
+        opening = tuple(s.isoformat() for s in elapsed if s < first_obs and s not in observed)
+        interior = tuple(
+            s.isoformat() for s in elapsed if first_obs < s < last_obs and s not in observed
+        )
+        closing = tuple(s.isoformat() for s in elapsed if s > last_obs and s not in observed)
+        has_missing = bool(opening or interior or closing)
+
+        if not authoritative:
+            status = "NOT_ASSESSED"
+        elif future:
+            status = "IN_PROGRESS_INCOMPLETE" if has_missing else "IN_PROGRESS"
+        elif has_missing:
+            status = "INCOMPLETE"
+        else:
+            status = "COMPLETE"
+
+        sessions.append(
+            SessionCompleteness(
+                exchange_local_date=day.isoformat(),
+                schedule_id=schedule.schedule_id,
+                schedule_version=schedule.version,
+                expected_slot_count=len(expected),
+                observed_slot_count=len(observed),
+                missing_opening_slots=opening,
+                missing_interior_slots=interior,
+                missing_closing_slots=closing,
+                future_pending_slots=tuple(s.isoformat() for s in future),
+                quarantined_or_unclassified_slots=quarantined,
+                status=status,
+            )
+        )
+
+    if not authoritative:
+        batch_status: BatchCompletenessStatus = "NOT_ASSESSED"
+    elif any(s.status == "MISSING_SESSION" for s in sessions):
+        batch_status = "MISSING_SESSIONS"
+    elif any(s.status in {"INCOMPLETE", "IN_PROGRESS_INCOMPLETE"} for s in sessions):
+        batch_status = "INCOMPLETE"
+    elif any(s.status == "IN_PROGRESS" for s in sessions):
+        batch_status = "IN_PROGRESS"
+    elif sessions:
+        batch_status = "COMPLETE"
+    else:
+        batch_status = "NOT_ASSESSED"
+
+    return SessionCompletenessReport(
+        status=batch_status,
+        calendar_validation_status=cal_status,
+        expected_from_date=(
+            ctx.expected_from_date.isoformat() if ctx.expected_from_date is not None else None
+        ),
+        expected_to_date=(
+            ctx.expected_to_date.isoformat() if ctx.expected_to_date is not None else None
+        ),
+        session_complete_as_of_utc=(
+            complete_as_of.isoformat() if complete_as_of is not None else None
+        ),
+        missing_trading_dates=tuple(missing_trading_dates),
+        sessions=tuple(sessions),
+    )

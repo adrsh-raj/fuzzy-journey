@@ -1,4 +1,4 @@
-"""Immutable Phase 3 feature records, gap descriptors, and batch summaries."""
+"""Immutable Phase 3.1 feature records, lineage, completeness, and batch summaries."""
 
 from __future__ import annotations
 
@@ -7,7 +7,11 @@ from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Literal
 
-from fuzzy_journey.features.config import FeatureConfig
+from fuzzy_journey.features.config import (
+    FEATURE_ENGINE_VERSION,
+    FEATURE_SCHEMA_VERSION,
+    FeatureConfig,
+)
 
 REQUIRED_EXCHANGE = "NSE"
 REQUIRED_SEGMENT = "NSE_EQ"
@@ -17,9 +21,16 @@ CONTINUOUS_SESSION_CLASS = "continuous"
 CORPORATE_ACTION_WARNING = "CORPORATE_ACTION_ADJUSTMENT_UNCONFIRMED"
 INTRADAY_GAP_WARNING = "INTRADAY_GAP_PRECEDING"
 SESSION_VWAP_PROXY_WARNING = "SESSION_VWAP_PROXY_OHLCV_ONLY"
+SESSION_VWAP_PROXY_PARTIAL_WARNING = "SESSION_VWAP_PROXY_PARTIAL_SESSION"
+SERIES_BURN_IN_INCOMPLETE_WARNING = "SERIES_BURN_IN_INCOMPLETE"
+CALENDAR_NOT_ASSESSED_WARNING = "CALENDAR_VALIDATION_NOT_ASSESSED"
+MISSING_SESSION_WARNING = "MISSING_EXPECTED_TRADING_SESSION"
 
 EmaAlignment = Literal["UP", "DOWN", "MIXED"]
 VolatilityRegime = Literal["LOW", "NORMAL", "HIGH"]
+BurnInStatus = Literal["BURNING_IN", "READY"]
+CalendarValidationStatus = Literal["VALIDATED", "NOT_ASSESSED"]
+VwapCompletenessSoFar = Literal["COMPLETE_SO_FAR", "PARTIAL_SO_FAR"]
 
 
 class FeatureInputError(ValueError):
@@ -64,6 +75,64 @@ class IntradayGap:
 
 
 @dataclass(frozen=True)
+class SessionCompleteness:
+    """Expected-slot completeness breakdown for one exchange-local trading date."""
+
+    exchange_local_date: str
+    schedule_id: str | None
+    schedule_version: str | None
+    expected_slot_count: int | None
+    observed_slot_count: int
+    missing_opening_slots: tuple[str, ...]
+    missing_interior_slots: tuple[str, ...]
+    missing_closing_slots: tuple[str, ...]
+    future_pending_slots: tuple[str, ...]
+    quarantined_or_unclassified_slots: tuple[str, ...]
+    status: str
+
+    def to_dict(self) -> dict[str, object]:
+        """Serialize to a deterministic JSON-compatible dictionary."""
+        return {
+            "exchange_local_date": self.exchange_local_date,
+            "schedule_id": self.schedule_id,
+            "schedule_version": self.schedule_version,
+            "expected_slot_count": self.expected_slot_count,
+            "observed_slot_count": self.observed_slot_count,
+            "missing_opening_slots": list(self.missing_opening_slots),
+            "missing_interior_slots": list(self.missing_interior_slots),
+            "missing_closing_slots": list(self.missing_closing_slots),
+            "future_pending_slots": list(self.future_pending_slots),
+            "quarantined_or_unclassified_slots": list(self.quarantined_or_unclassified_slots),
+            "status": self.status,
+        }
+
+
+@dataclass(frozen=True)
+class SessionCompletenessReport:
+    """Batch-level completeness summary covering expected sessions and partial-day gaps."""
+
+    status: str
+    calendar_validation_status: CalendarValidationStatus
+    expected_from_date: str | None
+    expected_to_date: str | None
+    session_complete_as_of_utc: str | None
+    missing_trading_dates: tuple[str, ...]
+    sessions: tuple[SessionCompleteness, ...]
+
+    def to_dict(self) -> dict[str, object]:
+        """Serialize to a deterministic JSON-compatible dictionary."""
+        return {
+            "status": self.status,
+            "calendar_validation_status": self.calendar_validation_status,
+            "expected_from_date": self.expected_from_date,
+            "expected_to_date": self.expected_to_date,
+            "session_complete_as_of_utc": self.session_complete_as_of_utc,
+            "missing_trading_dates": list(self.missing_trading_dates),
+            "sessions": [s.to_dict() for s in self.sessions],
+        }
+
+
+@dataclass(frozen=True)
 class FeatureRecord:
     """Immutable, versioned technical feature snapshot for one completed 5m continuous bar.
 
@@ -95,9 +164,29 @@ class FeatureRecord:
     canonical_schema_version: str
     corporate_action_adjustment_status: str
 
-    # Feature engine versioning
+    # Controlled feature engine versioning & config hash (F4)
     feature_schema_version: str
     feature_engine_version: str
+    config_hash: str
+
+    # Series lineage & burn-in provenance (F1)
+    series_id: str
+    series_start_utc: str
+    series_bar_count: int
+    series_input_digest: str
+    series_digest_version: str
+    vwap_session_start_utc: str
+    vwap_session_bar_count: int
+    burn_in_policy_version: str
+    burn_in_min_bars: int
+    burn_in_ready: bool
+    burn_in_status: BurnInStatus
+
+    # Causal session validation & VWAP completeness up to this bar (F2/F3)
+    calendar_validation_status: CalendarValidationStatus
+    vwap_session_opening_gap: bool
+    vwap_session_missing_slots_so_far: int
+    vwap_session_completeness_so_far: VwapCompletenessSoFar
 
     # Indicator outputs (None during warm-up or when undefined)
     rsi: float | None
@@ -126,6 +215,16 @@ class FeatureRecord:
                 "available_at_utc must equal bar_end_utc "
                 f"(got available_at_utc={self.available_at_utc!r}, "
                 f"bar_end_utc={self.bar_end_utc!r})."
+            )
+        if self.feature_schema_version != FEATURE_SCHEMA_VERSION:
+            raise ValueError(
+                f"feature_schema_version must match controlled constant "
+                f"{FEATURE_SCHEMA_VERSION!r} (got {self.feature_schema_version!r})."
+            )
+        if self.feature_engine_version != FEATURE_ENGINE_VERSION:
+            raise ValueError(
+                f"feature_engine_version must match controlled constant "
+                f"{FEATURE_ENGINE_VERSION!r} (got {self.feature_engine_version!r})."
             )
         object.__setattr__(
             self,
@@ -170,6 +269,22 @@ class FeatureRecord:
             "corporate_action_adjustment_status": self.corporate_action_adjustment_status,
             "feature_schema_version": self.feature_schema_version,
             "feature_engine_version": self.feature_engine_version,
+            "config_hash": self.config_hash,
+            "series_id": self.series_id,
+            "series_start_utc": self.series_start_utc,
+            "series_bar_count": self.series_bar_count,
+            "series_input_digest": self.series_input_digest,
+            "series_digest_version": self.series_digest_version,
+            "vwap_session_start_utc": self.vwap_session_start_utc,
+            "vwap_session_bar_count": self.vwap_session_bar_count,
+            "burn_in_policy_version": self.burn_in_policy_version,
+            "burn_in_min_bars": self.burn_in_min_bars,
+            "burn_in_ready": self.burn_in_ready,
+            "burn_in_status": self.burn_in_status,
+            "calendar_validation_status": self.calendar_validation_status,
+            "vwap_session_opening_gap": self.vwap_session_opening_gap,
+            "vwap_session_missing_slots_so_far": self.vwap_session_missing_slots_so_far,
+            "vwap_session_completeness_so_far": self.vwap_session_completeness_so_far,
             "ema_by_period": {str(k): v for k, v in sorted(self.ema_by_period.items())},
             "rsi": self.rsi,
             "atr": self.atr,
@@ -201,6 +316,12 @@ class FeatureBatchSummary:
     normalization_version: str | None
     feature_schema_version: str
     feature_engine_version: str
+    config_hash: str
+    burn_in_policy_version: str
+    burn_in_min_bars: int
+    series_digest_version: str
+    calendar_validation_status: CalendarValidationStatus
+    session_completeness: SessionCompletenessReport
     config: FeatureConfig
     warnings: tuple[str, ...] = ()
 
@@ -216,6 +337,12 @@ class FeatureBatchSummary:
             "normalization_version": self.normalization_version,
             "feature_schema_version": self.feature_schema_version,
             "feature_engine_version": self.feature_engine_version,
+            "config_hash": self.config_hash,
+            "burn_in_policy_version": self.burn_in_policy_version,
+            "burn_in_min_bars": self.burn_in_min_bars,
+            "series_digest_version": self.series_digest_version,
+            "calendar_validation_status": self.calendar_validation_status,
+            "session_completeness": self.session_completeness.to_dict(),
             "config": self.config.to_dict(),
             "warnings": list(self.warnings),
         }
