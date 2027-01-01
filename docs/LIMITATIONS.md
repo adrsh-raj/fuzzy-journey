@@ -1,10 +1,11 @@
-# Phase 1 Limitations and Scope Mapping
+# Phase 2 Limitations and Scope Mapping
 
 ## Current Phase Status
 
 - **Phase 0 (Repository Foundation):** Completed and merged into `main` via PR #1 (`ed5d0d8`).
-- **Phase 1 (Data-Source and Instrument Foundation):** In remediation review on PR #3 (`feat/phase-1-upstox-data-foundation`).
-- **Phases 2–8:** Not started; require separate owner authorization.
+- **Phase 1 (Data-Source and Instrument Foundation):** Completed and merged into `main` via PR #3 (`8fa9ab5fcef06249f7ab8aaec72c9932bc26b34a`).
+- **Phase 2 (Canonical Data Pipeline):** Authorized `2027-01-01`; implementation in progress on `feat/phase-2-canonical-data-pipeline` (Draft PR).
+- **Phases 3–8:** Not started; require separate owner authorization.
 
 ## Implemented in Phase 1
 
@@ -20,13 +21,25 @@
 - Added unit and mocked HTTP integration tests (no live credentials in CI).
 - Added `docs/UPSTOX_INTEGRATION.md`, `docs/DATA_DICTIONARY.md`, and `docs/DATA_LICENSE_AND_PROVENANCE.md`.
 
-## Explicitly Not Implemented (Prohibited in Phase 1)
+## Implemented in Phase 2
+
+- Added [ADR 0001](DECISIONS/0001-phase-2-canonical-storage-sqlite.md) documenting the local stdlib SQLite decision behind a modular `CanonicalStore` protocol (no PostgreSQL deployment yet).
+- Added `src/fuzzy_journey/data/canonical/`:
+  - `models.py` (`CanonicalCandle`, `QuarantineRecord`, `SourceManifestRef`, `NormalizationBatch`, `IngestionRunSummary`, `RowOutcome`, `CANONICAL_SCHEMA_VERSION = "1.0"`).
+  - `normalizer.py` (safe path confinement and SHA256 verification of immutable Phase 1 raw bytes, tz-offset-aware UTC normalization with `Asia/Kolkata` market dates, bar-start/exclusive bar-end `5m` convention, CAS v2.0 schedule preservation, row-level quarantine, zero-volume preservation, reviewable outlier flagging, in-batch duplicate/conflict handling, usable-only coverage reporting).
+- Added `src/fuzzy_journey/data/storage/`:
+  - `base.py` (`CanonicalStore` protocol).
+  - `sqlite_store.py` (`SQLiteCanonicalStore` with WAL mode, `synchronous=FULL`, strict `UNIQUE`/`CHECK` constraints, explicit `BEGIN IMMEDIATE`/`COMMIT`/`ROLLBACK` transactions, no-overwrite conflict quarantining, idempotent quarantine writes, and read-only `--dry-run` simulation).
+- Added `scripts/normalize_canonical.py` (offline CLI consuming Phase 1 manifests with zero Upstox token requirement, writing relative-path canonical manifests under `<data_dir>/manifests/`).
+- Updated `ARCHITECTURE.md` status/Phase 2 section and `docs/DATA_DICTIONARY.md`.
+
+## Explicitly Not Implemented (Prohibited in Phase 2)
 
 - No feature engine (RSI, EMA, MACD, ATR, VWAP).
 - No signal engine or BUY/SELL recommendations.
 - No ML/deep-learning/RL models or strategy optimization.
 - No backtesting engine or human-review interface.
-- No PostgreSQL / TimescaleDB or Phase 2 canonical pipeline.
+- No PostgreSQL / TimescaleDB deployment, Kafka, Redis, or cloud infrastructure.
 - No WebSocket live streaming, historical order-book reconstruction, or OAuth login/token refresh.
 - No live order placement, automated trading, F&O, or commodities.
 

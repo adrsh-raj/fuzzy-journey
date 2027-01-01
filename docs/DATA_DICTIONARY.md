@@ -129,3 +129,59 @@ Each `SessionClassReport` contains: `session_class`, `total_records`, `accepted_
 Key error codes: `NO_DATA`, `INVALID_TIMESTAMP_TYPE`, `MISSING_TIMEZONE`, `UNEXPECTED_TIMEZONE`, `OFF_INTERVAL_BOUNDARY`, `OUTSIDE_REGULAR_SESSION`, `UNCONFIRMED_CAS_WINDOW_NOT_ASSESSED`, `INVALID_PRICE`, `HIGH_BELOW_OPEN_CLOSE`, `LOW_ABOVE_OPEN_CLOSE`, `HIGH_BELOW_LOW`, `INVALID_VOLUME`, `INVALID_OPEN_INTEREST`, `NOT_CHRONOLOGICAL`, `DUPLICATE_TIMESTAMP`, `MISSING_TRADING_DAY`.
 
 Key warning codes: `MISSING_INTRADAY_INTERVALS` (`continuous`), `MISSING_CLOSING_AUCTION_INTERVALS` (`closing_auction`), `MISSING_OR_UNVERIFIED_TRADING_DAY`, `CAS_ELIGIBILITY_UNKNOWN`, `HISTORICAL_CAS_ELIGIBILITY_UNCONFIRMED`.
+
+## 6. Phase 2 Canonical Schema (`canonical_candles`, `schema_version = "1.0"`)
+
+Stored locally in SQLite (`<data_dir>/canonical/fuzzy_journey.sqlite3`; see [ADR 0001](DECISIONS/0001-phase-2-canonical-storage-sqlite.md)). Uniqueness is enforced at the database layer on:
+
+`(provider, instrument_key, interval, bar_start_utc, corporate_action_adjustment_status, normalization_version)`
+
+| Field | SQLite Type | Constraints / Notes |
+|---|---|---|
+| `exchange` | TEXT | Always `"NSE"` |
+| `segment` | TEXT | Always `"NSE_EQ"` |
+| `instrument_key` | TEXT | Stable primary identity (`NSE_EQ\|<ISIN>`) |
+| `trading_symbol` | TEXT \| null | Instrument-master snapshot metadata only (never identity) |
+| `interval` | TEXT | Always `"5m"` |
+| `bar_start_utc` | TEXT | Bar-start timestamp normalized to UTC ISO 8601 (`+00:00`) using source offset |
+| `bar_end_utc` | TEXT | Exclusive bar end (`bar_start_utc + 5 minutes`) |
+| `exchange_local_date` | TEXT | Market date `YYYY-MM-DD` in `Asia/Kolkata` |
+| `exchange_local_time` | TEXT | Market time `HH:MM:SS` in `Asia/Kolkata` |
+| `original_source_timestamp` | TEXT | Exact provider timestamp string preserved verbatim |
+| `open`, `high`, `low`, `close` | REAL | Finite, `> 0`, `high >= max(open, close)`, `low <= min(open, close)`, `high >= low` |
+| `volume` | INTEGER | `>= 0` (zero-volume bars preserved with `ZERO_VOLUME` flag) |
+| `open_interest` | INTEGER \| null | `>= 0` when present |
+| `session_class` | TEXT | `"continuous"`, `"closing_auction"`, or `"unclassified_extended"` (never merged) |
+| `session_classification_version` | TEXT | Phase 1 schedule version (`"2.0"`) |
+| `session_schedule_id` | TEXT | Versioned schedule ID applied to the bar date |
+| `cas_eligible_status` | TEXT | `"eligible"`, `"not_eligible"`, `"missing"`, or `"malformed"` |
+| `historical_cas_eligibility_status` | TEXT | `"NOT_APPLICABLE"`, `"CONFIRMED_ELIGIBLE"`, `"CONFIRMED_NOT_ELIGIBLE"`, or `"NOT_ASSESSED"` |
+| `provider` | TEXT | Source provider identifier (e.g., `"upstox"`) |
+| `source_raw_sha256` | TEXT | Verified SHA256 digest of immutable Phase 1 raw bytes |
+| `source_record_index` | INTEGER | Zero-based index inside provider `data.candles` array |
+| `ingested_at_utc` | TEXT | Ingestion timestamp in UTC ISO 8601 |
+| `corporate_action_adjustment_status` | TEXT | `"unconfirmed"` (no invented adjusted prices) |
+| `normalization_version` | TEXT | Explicit normalization version (default `"1.0"`; changes create distinct versioned rows) |
+| `schema_version` | TEXT | `"1.0"` |
+| `quality_flags_json` | TEXT | JSON array of non-fatal review flags |
+
+### Row-Level Outcomes
+
+- `accepted`: valid candle inserted into `canonical_candles`.
+- `duplicate_unchanged`: identical canonical key and identical canonical values (in-batch or replay); no-op, existing row untouched.
+- `quarantined`: invalid row (OHLC, price, volume, timezone, off-grid, out-of-session, malformed) or unconfirmed historical CAS-window row (`UNCONFIRMED_CAS_WINDOW_NOT_ASSESSED`).
+- `source_conflict`: colliding canonical key with differing values (in-batch or cross-artifact); existing canonical row preserved untouched, incoming row written to `quarantine_records` for review.
+
+### Non-Fatal Quality Flags (Preserved, Never Silently Deleted)
+
+- `ZERO_VOLUME`: valid bar with `volume == 0`.
+- `HIGH_INTRABAR_RANGE_OUTLIER`: `(high - low) / open > outlier_max_bar_range_pct` (default `0.20`, documented reviewable heuristic — **never discards data**).
+- `NON_EXCHANGE_SOURCE_OFFSET`: tz-aware source timestamp used an offset other than `Asia/Kolkata` (`+05:30`); converted accurately to UTC and IST using its actual offset.
+
+*(Note: Phase 1's raw validator strictly flags non-`+05:30` offsets as `UNEXPECTED_TIMEZONE`; Phase 2's normalizer accepts valid tz-aware offsets by converting them accurately while attaching `NON_EXCHANGE_SOURCE_OFFSET` for auditability.)*
+
+## 7. Quarantine Table (`quarantine_records`) & Canonical Ingestion Manifest (`canonical_*.json`)
+
+`quarantine_records` preserves `provider`, `source_raw_sha256`, `source_record_index`, `normalization_version`, `schema_version`, parseable `instrument_key`/`trading_symbol`/`interval`/`original_source_timestamp`/`bar_start_utc`/`exchange_local_date`/`exchange_local_time`, `session_class`, `session_classification_version`, `session_schedule_id`, `cas_eligible_status`, `historical_cas_eligibility_status`, `corporate_action_adjustment_status`, `outcome` (`"quarantined"` or `"source_conflict"`), `reason_codes_json`, `validation_messages_json`, verbatim `raw_payload_json`, and `ingested_at_utc`. Uniqueness is enforced on `(provider, source_raw_sha256, source_record_index, normalization_version, outcome)`.
+
+Canonical manifests (`<data_dir>/manifests/canonical_<provider>_<safe_key>_<interval>_<from>_<to>_nv<ver>.json`) record relative paths only (no absolute user paths or credentials), `run_id`, `run_key`, `status`, `dry_run`, `database_modified`, source SHA256, schema/normalization/session versions, schedule IDs/sources, row-outcome counts, `zero_volume_accepted`, `outlier_flagged_accepted`, separate `continuous_accepted` / `closing_auction_accepted`, missing intervals/trading dates, `coverage_status`, `warnings`, `provenance`, and `source_commit_sha`.

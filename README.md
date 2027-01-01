@@ -4,10 +4,11 @@ AI-assisted NSE cash-equity trading intelligence research platform.
 
 > **Phase Status:**  
 > - **Phase 0 (Repository Foundation):** Completed and merged into `main` via PR #1 (`ed5d0d8`).  
-> - **Phase 1 (Data-Source and Instrument Foundation):** Authorized / In remediation review (Draft PR #3).  
-> - **Phases 2–8:** Not started (require separate owner authorization).  
+> - **Phase 1 (Data-Source and Instrument Foundation):** Completed and merged into `main` via PR #3 (`8fa9ab5fcef06249f7ab8aaec72c9932bc26b34a`).  
+> - **Phase 2 (Canonical Data Pipeline):** Authorized `2027-01-01`; in progress on `feat/phase-2-canonical-data-pipeline` (Draft PR).  
+> - **Phases 3–8:** Not started (require separate owner authorization).  
 >
-> Research only. **No live order execution, trading signals, ML models, or database server exist in this repository.** [`ARCHITECTURE.md`](ARCHITECTURE.md) is the architecture authority.
+> Research only. **No live order execution, feature engine, trading signals, ML models, or PostgreSQL server exist in this repository.** [`ARCHITECTURE.md`](ARCHITECTURE.md) is the architecture authority.
 
 ## Technology Stack (Phase 1)
 
@@ -46,14 +47,20 @@ uv run --no-sync python scripts/fetch_sample_history.py --instruments-only
 #    OS env vars override .env; output defaults to FUZZY_JOURNEY_DATA_DIR)
 uv run --no-sync python scripts/fetch_sample_history.py \
   --symbol RELIANCE --interval 5m --from-date 2026-12-01 --to-date 2026-12-10 --smoke-test
+
+# 3. Phase 2 offline canonical normalization into local SQLite (no token needed)
+uv run --no-sync python scripts/normalize_canonical.py \
+  --manifest data/manifests/historical_upstox_NSE_EQ_INE002A01018_5m_2026-12-01_2026-12-10.json \
+  --data-dir data --dry-run
 ```
 
 See:
 - [docs/SETUP.md](docs/SETUP.md) — Linux setup, `.env` auto-loading, token export, smoke test
 - [docs/UPSTOX_INTEGRATION.md](docs/UPSTOX_INTEGRATION.md) — pinned Upstox V3 contract, Analytics Token, `Retry-After` policy
-- [docs/DATA_DICTIONARY.md](docs/DATA_DICTIONARY.md) — instrument, candle, manifest, and validation/coverage schemas
+- [docs/DATA_DICTIONARY.md](docs/DATA_DICTIONARY.md) — Phase 1 raw & Phase 2 canonical/quarantine/manifest schemas
+- [docs/DECISIONS/0001-phase-2-canonical-storage-sqlite.md](docs/DECISIONS/0001-phase-2-canonical-storage-sqlite.md) — SQLite storage ADR
 - [docs/DATA_LICENSE_AND_PROVENANCE.md](docs/DATA_LICENSE_AND_PROVENANCE.md) — Upstox private-use-only constraint and redistribution ban
-- [docs/LIMITATIONS.md](docs/LIMITATIONS.md) — current boundaries and deferred Phase 2–8 scope
+- [docs/LIMITATIONS.md](docs/LIMITATIONS.md) — current boundaries and deferred Phase 3–8 scope
 
 ## Security & Data Policy
 
