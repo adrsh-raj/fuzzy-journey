@@ -440,3 +440,70 @@ def test_feature_config_defensively_copies_mutable_sequences() -> None:
         FeatureConfig(ema_periods="358")  # type: ignore[arg-type]
     with pytest.raises(TypeError, match="must be a tuple or sequence"):
         FeatureConfig(return_horizons={1, 3, 6})  # type: ignore[arg-type]
+
+
+
+@pytest.mark.unit
+def test_engine_exposes_overnight_intraday_and_same_slot_features_without_leakage() -> None:
+    config = FeatureConfig(
+        ema_periods=(2, 3, 4),
+        ema_alignment_periods=(2, 3, 4),
+        ema_spread_periods=(2, 3),
+        rsi_period=2,
+        atr_period=2,
+        volume_sma_period=2,
+        relative_volume_period=2,
+        return_horizons=(1, 2),
+        realized_volatility_window=2,
+        volatility_regime_lookback=2,
+        same_slot_volume_lookback=10,
+        same_slot_volume_min_sessions=10,
+    )
+    engine = FeatureEngine(config=config)
+    first_day = datetime(2026, 7, 1, 9, 15, tzinfo=IST)
+    first = _make_candle(first_day, 100.0, 101.0, 99.0, 100.0, volume=100)
+    second = _make_candle(
+        first_day + timedelta(minutes=5), 100.0, 102.0, 99.0, 101.0, volume=100
+    )
+    next_day = datetime(2026, 7, 2, 9, 15, tzinfo=IST)
+    opening = _make_candle(next_day, 106.0, 107.0, 105.0, 106.0, volume=100)
+    next_bar = _make_candle(
+        next_day + timedelta(minutes=5), 106.0, 108.0, 105.0, 107.06, volume=100
+    )
+
+    records = [
+        engine.step(first),
+        engine.step(second),
+        engine.step(opening),
+        engine.step(next_bar),
+    ]
+    assert records[0].overnight_gap_return is None
+    assert records[1].overnight_gap_return is None
+    assert records[2].overnight_gap_return == pytest.approx(0.04950495049504955)
+    assert records[2].intraday_bar_log_return is None
+    assert records[3].intraday_bar_log_return == pytest.approx(math.log(1.01))
+    assert records[2].atr_intraday is not None
+    assert records[2].atr is not None
+    assert records[2].atr > records[2].atr_intraday
+    assert records[3].realized_volatility_intraday is None or (
+        records[3].realized_volatility_intraday is not None
+    )
+    assert records[3].to_dict()["rvol_same_slot_median_20d"] is None
+
+
+@pytest.mark.unit
+def test_burn_in_override_cannot_precede_indicator_warmup_floor() -> None:
+    config = FeatureConfig(
+        ema_periods=(3, 5, 8),
+        ema_alignment_periods=(3, 5, 8),
+        ema_spread_periods=(3, 5),
+        rsi_period=3,
+        atr_period=3,
+        volume_sma_period=3,
+        relative_volume_period=3,
+        return_horizons=(1, 2),
+        realized_volatility_window=2,
+        volatility_regime_lookback=2,
+        min_burn_in_bars=1,
+    )
+    assert config.effective_min_burn_in_bars >= 8

@@ -8,9 +8,12 @@ import pytest
 
 from fuzzy_journey.features.indicators import (
     EMAIndicator,
+    IntradayRealizedVolatilityIndicator,
+    IntradayWilderATRIndicator,
     RealizedVolatilityIndicator,
     ReturnsIndicator,
     RollingVolumeIndicator,
+    SameSlotRelativeVolumeIndicator,
     SessionVWAPProxyIndicator,
     VolatilityRegimeIndicator,
     WilderATRIndicator,
@@ -212,3 +215,53 @@ def test_indicator_parameter_validation(factory: object) -> None:
     assert callable(factory)
     with pytest.raises(ValueError):
         factory()
+
+
+
+@pytest.mark.unit
+def test_intraday_atr_excludes_overnight_gap_from_true_range() -> None:
+    total = WilderATRIndicator(period=2)
+    intraday = IntradayWilderATRIndicator(period=2)
+
+    # Day 1: both true ranges are two points, so both ATRs seed at 2.
+    assert total.update(101.0, 99.0, 100.0) is None
+    assert intraday.update("2026-07-01", 101.0, 99.0, 100.0) is None
+    assert total.update(102.0, 100.0, 101.0) == pytest.approx(2.0)
+    assert intraday.update("2026-07-01", 102.0, 100.0, 101.0) == pytest.approx(2.0)
+
+    # Day 2 opens ~5% above prior close. Total ATR includes the overnight gap;
+    # intraday ATR uses only the new session's high-low range.
+    total_value = total.update(107.0, 105.0, 106.0)
+    intraday_value = intraday.update("2026-07-02", 107.0, 105.0, 106.0)
+    assert total_value == pytest.approx(4.0)
+    assert intraday_value == pytest.approx(2.0)
+
+
+@pytest.mark.unit
+def test_intraday_realized_volatility_resets_return_at_session_open() -> None:
+    indicator = IntradayRealizedVolatilityIndicator(window=2)
+    assert indicator.update("2026-07-01", 100.0) == (None, None)
+    first_return, first_vol = indicator.update("2026-07-01", 101.0)
+    assert first_return == pytest.approx(math.log(1.01))
+    assert first_vol is None
+
+    # A 10% overnight gap must not become an intraday log return.
+    assert indicator.update("2026-07-02", 111.1) == (None, None)
+    second_return, intraday_vol = indicator.update("2026-07-02", 112.211)
+    assert second_return == pytest.approx(math.log(1.01))
+    assert intraday_vol == pytest.approx(0.0, abs=1e-12)
+
+
+@pytest.mark.unit
+def test_same_slot_relative_volume_uses_only_prior_sessions() -> None:
+    indicator = SameSlotRelativeVolumeIndicator(lookback_sessions=20, min_sessions=10)
+    for day in range(1, 11):
+        session_date = f"2026-07-{day:02d}"
+        baseline, relative = indicator.update(session_date, "09:15:00", 100)
+        assert baseline is None
+        assert relative is None
+
+    # The current session is compared against the ten completed prior sessions.
+    baseline, relative = indicator.update("2026-07-11", "09:15:00", 200)
+    assert baseline == pytest.approx(100.0)
+    assert relative == pytest.approx(2.0)
