@@ -29,6 +29,7 @@ import json
 import os
 import re
 import sys
+from datetime import date, time
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -42,7 +43,8 @@ from fuzzy_journey.data.canonical import (
     normalize_raw_artifact,
     resolve_and_verify_raw_artifact,
 )
-from fuzzy_journey.data.ingestion.pipeline import write_json_artifact
+from fuzzy_journey.data.ingestion.pipeline import write_manifest_artifact
+from fuzzy_journey.data.validation import ExchangeCalendar
 from fuzzy_journey.data.storage import SQLiteCanonicalStore
 
 _SAFE_SLUG = re.compile(r"[^A-Za-z0-9._-]+")
@@ -106,6 +108,40 @@ def _resolve_data_dir(
     return Path("./data")
 
 
+def _load_calendar(path: Path | None) -> ExchangeCalendar | None:
+    if path is None:
+        return None
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise CanonicalPipelineError(f"Unable to read calendar file: {exc}") from exc
+    if not isinstance(payload, dict):
+        raise CanonicalPipelineError("Calendar JSON root must be an object.")
+    complete = payload.get("calendar_complete", False)
+    if not isinstance(complete, bool):
+        raise CanonicalPipelineError("calendar_complete must be an actual bool.")
+    try:
+        holidays = frozenset(date.fromisoformat(item) for item in payload.get("holidays", []))
+        known_raw = payload.get("known_trading_dates")
+        known = None if known_raw is None else frozenset(date.fromisoformat(item) for item in known_raw)
+        specials_raw = payload.get("special_sessions", {})
+        if not isinstance(specials_raw, dict):
+            raise TypeError("special_sessions must be an object mapping date to [start, end].")
+        specials = {}
+        for day, bounds in specials_raw.items():
+            if not isinstance(bounds, list) or len(bounds) != 2:
+                raise ValueError(f"special_sessions[{day}] must contain exactly [start, end].")
+            specials[date.fromisoformat(day)] = (time.fromisoformat(bounds[0]), time.fromisoformat(bounds[1]))
+    except (TypeError, ValueError) as exc:
+        raise CanonicalPipelineError(f"Invalid calendar fields: {exc}") from exc
+    return ExchangeCalendar(
+        holidays=holidays,
+        known_trading_dates=known,
+        special_sessions=specials,
+        calendar_complete=complete,
+    )
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Normalize an existing Phase 1 raw historical artifact into canonical SQLite."
@@ -138,6 +174,27 @@ def build_parser() -> argparse.ArgumentParser:
         type=float,
         default=DEFAULT_OUTLIER_MAX_BAR_RANGE_PCT,
         help="Reviewable intrabar (high-low)/open flag threshold (default: 0.20; never discards)",
+    )
+    parser.add_argument(
+        "--calendar-file",
+        type=Path,
+        default=None,
+        help="Optional JSON exchange calendar (holidays, known_trading_dates, special_sessions)",
+    )
+    parser.add_argument(
+        "--historical-cas-eligibility-confirmed",
+        action="store_true",
+        help="Declare that historical CAS eligibility evidence is independently confirmed",
+    )
+    parser.add_argument(
+        "--allow-unsigned-manifest",
+        action="store_true",
+        help="Explicitly permit a legacy Phase 1 manifest without a detached SHA-256 sidecar",
+    )
+    parser.add_argument(
+        "--allow-quarantine",
+        action="store_true",
+        help="Return success when rows were quarantined (source conflicts still return exit 2)",
     )
     parser.add_argument(
         "--dry-run",
@@ -175,12 +232,19 @@ def main(argv: Sequence[str] | None = None) -> int:
             if args.db_path is not None
             else (data_dir / "canonical" / "fuzzy_journey.sqlite3")
         )
-        source = load_phase1_manifest(args.manifest, data_dir=data_dir)
+        source = load_phase1_manifest(
+            args.manifest,
+            data_dir=data_dir,
+            allow_unsigned_manifest=bool(args.allow_unsigned_manifest),
+        )
+        calendar = _load_calendar(args.calendar_file)
         raw_bytes = resolve_and_verify_raw_artifact(source, data_dir=data_dir)
         batch = normalize_raw_artifact(
             source,
             raw_bytes,
             normalization_version=args.normalization_version,
+            calendar=calendar,
+            historical_cas_eligibility_confirmed=bool(args.historical_cas_eligibility_confirmed),
             outlier_max_bar_range_pct=args.outlier_max_range_pct,
         )
         commit_sha = _detect_source_commit_sha()
@@ -199,15 +263,19 @@ def main(argv: Sequence[str] | None = None) -> int:
             to_part = source.to_date or "na"
             out_name = (
                 f"canonical_{_safe_slug(source.provider)}_{safe_key}_"
-                f"{source.interval}_{from_part}_{to_part}_nv{norm_slug}.json"
+                f"{source.interval}_{from_part}_{to_part}_nv{norm_slug}_{summary.run_id}.json"
             )
             out_path = data_dir / "manifests" / out_name
-            write_json_artifact(out_path, summary.to_dict())
+            write_manifest_artifact(out_path, summary.to_dict())
             manifest_rel_out = str(Path("manifests") / out_name)
 
         output = summary.to_dict()
         output["canonical_manifest_path"] = manifest_rel_out
         print(json.dumps(output, indent=2, sort_keys=True))
+        if summary.source_conflicts > 0:
+            return 2
+        if summary.quarantined > 0 and not args.allow_quarantine:
+            return 1
         return 0
     except (ConfigurationError, RawArtifactVerificationError, CanonicalPipelineError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
