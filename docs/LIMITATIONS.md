@@ -1,10 +1,11 @@
-# Phase 1 Limitations and Scope Mapping
+# Phase 2 Limitations and Scope Mapping
 
 ## Current Phase Status
 
 - **Phase 0 (Repository Foundation):** Completed and merged into `main` via PR #1 (`ed5d0d8`).
-- **Phase 1 (Data-Source and Instrument Foundation):** In remediation review on PR #3 (`feat/phase-1-upstox-data-foundation`).
-- **Phases 2–8:** Not started; require separate owner authorization.
+- **Phase 1 (Data-Source and Instrument Foundation):** Completed and merged into `main` via PR #3 (`8fa9ab5fcef06249f7ab8aaec72c9932bc26b34a`).
+- **Phase 2 (Canonical Data Pipeline):** Authorized `2027-01-01`; implementation in progress on `feat/phase-2-canonical-data-pipeline` (Draft PR).
+- **Phases 3–8:** Not started; require separate owner authorization.
 
 ## Implemented in Phase 1
 
@@ -20,13 +21,25 @@
 - Added unit and mocked HTTP integration tests (no live credentials in CI).
 - Added `docs/UPSTOX_INTEGRATION.md`, `docs/DATA_DICTIONARY.md`, and `docs/DATA_LICENSE_AND_PROVENANCE.md`.
 
-## Explicitly Not Implemented (Prohibited in Phase 1)
+## Implemented in Phase 2
+
+- Added [ADR 0001](DECISIONS/0001-phase-2-canonical-storage-sqlite.md) documenting the local stdlib SQLite decision behind a modular `CanonicalStore` protocol (no PostgreSQL deployment yet).
+- Added `src/fuzzy_journey/data/canonical/`:
+  - `models.py` (`CanonicalCandle`, `QuarantineRecord`, `SourceManifestRef`, `NormalizationBatch`, `IngestionRunSummary`, `RowOutcome`, `CANONICAL_SCHEMA_VERSION = "1.0"`).
+  - `normalizer.py` (safe path confinement and SHA256 verification of immutable Phase 1 raw bytes, tz-offset-aware UTC normalization with `Asia/Kolkata` market dates, bar-start/exclusive bar-end `5m` convention, CAS v2.0 schedule preservation, row-level quarantine, zero-volume preservation, reviewable outlier flagging, in-batch duplicate/conflict handling, usable-only coverage reporting).
+- Added `src/fuzzy_journey/data/storage/`:
+  - `base.py` (`CanonicalStore` protocol).
+  - `sqlite_store.py` (`SQLiteCanonicalStore` with WAL mode, `synchronous=FULL`, strict `UNIQUE`/`CHECK` constraints, explicit `BEGIN IMMEDIATE`/`COMMIT`/`ROLLBACK` transactions, no-overwrite conflict quarantining, idempotent quarantine writes, and read-only `--dry-run` simulation).
+- Added `scripts/normalize_canonical.py` (offline CLI consuming Phase 1 manifests with zero Upstox token requirement, writing relative-path canonical manifests under `<data_dir>/manifests/`).
+- Updated `ARCHITECTURE.md` status/Phase 2 section and `docs/DATA_DICTIONARY.md`.
+
+## Explicitly Not Implemented (Prohibited in Phase 2)
 
 - No feature engine (RSI, EMA, MACD, ATR, VWAP).
 - No signal engine or BUY/SELL recommendations.
 - No ML/deep-learning/RL models or strategy optimization.
 - No backtesting engine or human-review interface.
-- No PostgreSQL / TimescaleDB or Phase 2 canonical pipeline.
+- No PostgreSQL / TimescaleDB deployment, Kafka, Redis, or cloud infrastructure.
 - No WebSocket live streaming, historical order-book reconstruction, or OAuth login/token refresh.
 - No live order placement, automated trading, F&O, or commodities.
 
@@ -43,6 +56,9 @@ Packages `features`, `signals`, `backtest`, `evaluation`, `human_review`, and `r
 - **Timestamp bar-convention:** All session schedules assume 5-minute bar-start timestamps in `Asia/Kolkata` (`09:15–15:25` for non-CAS and post-`2026-12-07` CAS continuous; `09:15–15:10` for pre-`2026-12-07` CAS continuous; `15:15–15:30` legacy CAS; `15:30–15:35` revised CAS).
 - **Descending provider ordering:** When Upstox returns candles newest-first, raw bytes remain untouched verbatim while a sorted copy is validated with `received_order="descending"` and `sorted_for_validation=True` recorded explicitly.
 - **Direct `--instrument-key` fetch latency:** Triggers a fresh BOD instrument master fetch unless a pre-fetched catalog is passed via the Python API.
+- **Reviewable outlier heuristic:** `DEFAULT_OUTLIER_MAX_BAR_RANGE_PCT = 0.20` flags bars with `HIGH_INTRABAR_RANGE_OUTLIER` for review and never discards data; changing the threshold under the same `normalization_version` produces `source_conflict` under the full 28-field replay-equivalence contract rather than silently leaving old flags unchanged.
+- **Quarantine `raw_payload_json` vs. authoritative raw bytes:** `raw_payload_json` stores a deterministic JSON re-serialization of the complete parsed source row (including extra provider fields and parsed JSON types), not guaranteed byte-for-byte identical whitespace/numeric token text to the raw file; retrieve the authoritative bytes from `source_raw_file_path` after verifying `source_raw_sha256` and selecting `source_record_index`.
+- **Single-exchange timezone pinning:** Phase 2 manifests must declare `exchange_timezone == "Asia/Kolkata"`; non-NSE manifest timezones (`UTC`, `Asia/Dubai`, blank, missing, or malformed) are refused before normalization or DB writes.
 - **Python 3.12:** NOT VERIFIED (only Python `3.11` is pinned and tested).
 - **Minimal container timezone data:** `ZoneInfo("Asia/Kolkata")` depends on OS `tzdata`.
 - **GitHub Actions Node.js 20 annotation:** `actions/checkout@v4`, `actions/setup-python@v5`, and `astral-sh/setup-uv@v5` emit a non-blocking Node.js 20 deprecation notice on GitHub runners.
