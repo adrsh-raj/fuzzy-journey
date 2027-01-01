@@ -68,12 +68,12 @@ class CanonicalCandle:
     quality_flags: tuple[str, ...] = ()
 
     def replay_equivalence_map(self) -> dict[str, object]:
-        """Return all material persisted fields used for replay-equivalence checks.
+        """Return canonical market-observation fields used for replay equivalence.
 
-        Includes all 28 material columns stored in ``canonical_candles``:
-        financial observations, timestamps/instrument identity, session/CAS metadata,
-        normalized ``quality_flags``, schema version, and source provenance.
-        Only operational execution metadata (``ingested_at_utc``) is excluded.
+        Delivery-specific evidence (``source_raw_sha256``, ``source_record_index``,
+        ``original_source_timestamp``, and ``trading_symbol``) is intentionally
+        excluded and retained separately in ``canonical_observations``. The
+        operational ``ingested_at_utc`` timestamp is also excluded.
         """
         return {
             "exchange": self.exchange,

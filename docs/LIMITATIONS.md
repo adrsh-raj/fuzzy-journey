@@ -5,7 +5,7 @@
 - **Phase 0 (Repository Foundation):** Completed and merged into `main` via PR #1 (`ed5d0d8`).
 - **Phase 1 (Data-Source and Instrument Foundation):** Completed and merged into `main` via PR #3 (`8fa9ab5fcef06249f7ab8aaec72c9932bc26b34a`).
 - **Phase 2 (Canonical Data Pipeline):** Completed and merged into `main` via PR #4 (`8737a5219521bb009772d85a7bc4a46d78295460`; local SQLite via `CanonicalStore`).
-- **Phase 3 / 3.1 (Technical Feature Engine & Integrity Remediation):** In progress on `feat/phase-3-technical-feature-engine` (Draft PR #5; Issue #6 F1, F2, F3, F4, F11 pending independent review).
+- **Phase 3 / 3.1 (Technical Feature Engine & Data-Truth Hardening):** Feature work and audit remediation are in open Draft PRs #5 and #8. PR #8 (`fix/e2e-audit-hardening`) is unmerged; exact-head CI, review, and evidence-dependent gates remain outstanding.
 - **Proposed Phase 3.5 (Issue #7) & Phases 4–8:** Not authorized / not started; require separate owner authorization.
 
 ## Implemented in Phase 1
@@ -34,7 +34,7 @@
 - Added `scripts/normalize_canonical.py` (offline CLI consuming Phase 1 manifests with zero Upstox token requirement, writing relative-path canonical manifests under `<data_dir>/manifests/`).
 - Updated `ARCHITECTURE.md` status/Phase 2 section and `docs/DATA_DICTIONARY.md`.
 
-## Implemented in Phase 3 / 3.1 (Draft PR #5, Pending Review)
+## Implemented in Phase 3 / 3.1 (Draft PR #5 and Draft PR #8, Pending Review)
 
 - Added pure-Python, strictly causal, atomic feature engine under `src/fuzzy_journey/features/` (zero new runtime dependencies, zero SQLite coupling) and [docs/FEATURE_ENGINE.md](FEATURE_ENGINE.md):
   - `config.py` (`FeatureConfig`, defensive tuple copying, controlled code-level versions `1.1`, `config_hash`, `BURN_IN_POLICY_VERSION = "1.0"` with default `250` bars).
@@ -42,20 +42,31 @@
   - `models.py` (immutable `FeatureRecord` with series lineage/digest/burn-in/causal VWAP completeness fields, `SessionCompleteness`, `SessionCompletenessReport`, `IntradayGap`, `FeatureBatchSummary`, `FeatureBatchResult`, `FeatureInputError`, frozen `MappingProxyType` mappings).
   - `indicators/` (`EMAIndicator`, `WilderRSIIndicator`, `WilderATRIndicator`, `SessionVWAPProxyIndicator`, `RollingVolumeIndicator`, `ReturnsIndicator`, `RealizedVolatilityIndicator`, `VolatilityRegimeIndicator`, `nearest_rank_percentile` — each with `.clone()` and non-finite overflow guards).
   - `engine.py` (`FeatureEngine` with compute-then-commit atomic `.step()`, `compute_feature_batch`, `compute_features`).
+- Draft PR #8 adds audit-hardening and data-truth controls: immutable content-addressed artifact publication; retrieval-watermark checks; manifest detached checksums and explicit legacy unsigned-manifest opt-in; source-provenance links separated from canonical market-observation identity; SQLite append-only `canonical_observations`; strict provider/ISIN/tick-size/lot-size input validation; timezone-aware retrieval-date handling; CAS/calendar CLI inputs and meaningful quarantine/conflict exit codes.
+- Draft PR #8 also adds descriptive `overnight_gap_return`, intraday-only ATR and realized-volatility series, and a same-time-slot prior-session median/relative-volume baseline with a minimum-history gate. These outputs are not signals.
 - Enforces single `NSE`/`NSE_EQ`/`5m` instrument, strictly chronological unique non-overlapping on-grid bars, IST date/time consistency, `continuous` session only, `available_at_utc == bar_end_utc`, gap flagging without fabrication, quality-flag propagation, and `CORPORATE_ACTION_ADJUSTMENT_UNCONFIRMED` warnings.
 
-## Explicitly Not Implemented (Excluded from Phase 3.1)
+## Audit remediation status (Draft PR #8; not merged)
 
-- Issue #7 proposed Phase 3.5 Data Truth scope: F5 (overlapping re-fetch redesign), F6 (retrieval watermark), F7 (corporate-action adjustments), F8 (overnight/intraday risk split), F9 (time-of-day volume baseline), F10 (calendar/CAS pipeline CLI plumbing), and F12 (manifest integrity redesign).
-- No signal engine or BUY/SELL recommendations.
-- No ML/deep-learning/RL models, prediction, probability estimation, or strategy optimization.
-- No backtesting engine, simulator reordering, paper trading, or human-review interface.
-- No PostgreSQL / TimescaleDB deployment, Kafka, Redis, or cloud infrastructure.
-- No WebSocket live streaming, historical order-book reconstruction, or OAuth login/token refresh.
-- No live order placement, automated trading, F&O, or commodities.
-- No multi-user market-data viewer or public data redistribution service.
+The following audit findings now have an implementation tranche in `fix/e2e-audit-hardening`; they remain pending exact-head CI and independent review:
 
-Packages `signals`, `backtest`, `evaluation`, `human_review`, and `reporting` remain **docstring-only placeholders**.
+- **F5 — overlapping re-fetches:** immutable content-addressed raw artifact paths prevent a new fetch from overwriting earlier raw evidence.
+- **F6 — retrieval watermark:** canonical normalization quarantines bars whose completion exceeds the manifest retrieval timestamp.
+- **F8 — overnight/intraday decomposition:** separate overnight gap return, intraday ATR, and intraday realized-volatility fields are added without replacing the existing total measurements.
+- **F9 — time-of-day volume baseline:** same-slot median and relative volume use prior sessions only, with configurable lookback and minimum history.
+- **F10 — calendar/CAS CLI plumbing:** `normalize_canonical.py` accepts a calendar JSON file and an explicit historical-CAS confirmation declaration.
+- **F12 — manifest integrity:** canonical manifests are accompanied by detached SHA-256 sidecars; the sidecar is an integrity check, not an authenticated digital signature.
+- Additional hardening covers provider payload validation, timezone-aware retrieval handling, immutable canonical provenance links, SQLite finite-value / interval constraints, strict calendar types, and regression tests.
+
+## Still blocked or not implemented
+
+- **F7 — corporate-action price adjustment:** remains `unconfirmed`. Corporate-action event dates alone do not establish how Upstox applies adjustments to historical candle series. No price adjustment is guessed or applied until the provider's semantics are independently established and reconciled against known split/bonus ex-dates.
+- Multi-year historical backfill and data-completeness validation.
+- Point-in-time historical universe reconstruction from archived instrument masters.
+- A complete official NSE holiday/special-session calendar source, including special-session timings where the exchange has not yet specified them.
+- Tick-size unit interpretation; the provider field is validated as positive and finite but not converted or assumed to be a currency amount.
+- Stronger manifest authenticity (for example, a pinned signing key or independently protected attestation). A manifest and its sidecar can both be replaced by an actor who controls both.
+- No signal engine, BUY/SELL recommendations, ML/deep-learning/RL prediction, backtesting engine, paper trading, human-review workflow, live order placement, or public/multi-user market-data display is included. Later phases remain separate authorization gates.
 
 ## Known Limitations & Unverified Items
 

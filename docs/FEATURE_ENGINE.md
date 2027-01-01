@@ -2,13 +2,13 @@
 
 Phase 3 / 3.1 deterministic, strictly causal, atomic, pure-Python technical feature engine for NSE cash-equity 5-minute canonical candles.
 
-- **Schema version:** `FEATURE_SCHEMA_VERSION = "1.1"` (code-controlled constant)
-- **Engine version:** `FEATURE_ENGINE_VERSION = "1.1"` (code-controlled constant)
-- **Config-hash version:** `CONFIG_HASH_VERSION = "1.0"`
-- **Burn-in policy version:** `BURN_IN_POLICY_VERSION = "1.0"`
+- **Schema version:** `FEATURE_SCHEMA_VERSION = "1.2"` (code-controlled constant)
+- **Engine version:** `FEATURE_ENGINE_VERSION = "1.2"` (code-controlled constant)
+- **Config-hash version:** `CONFIG_HASH_VERSION = "1.1"`
+- **Burn-in policy version:** `BURN_IN_POLICY_VERSION = "1.1"`
 - **Series-digest version:** `SERIES_DIGEST_VERSION = "1.0"`
 - **Runtime dependencies:** Python 3.11 standard library only (zero Pandas, NumPy, TA-Lib, or database coupling)
-- **Status:** Phase 3.1 integrity remediation (Issue #6: F1, F2, F3, F4, F11) in progress on Draft PR #5 pending independent review.
+- **Status:** Audit hardening and feature-truth remediation are in Draft PR #8 (`fix/e2e-audit-hardening`); the PR is not merged and exact-head CI/review gates must pass before acceptance.
 - **Scope:** Descriptive measurements only — **no trading signals, BUY/SELL recommendations, backtesting, ML models, or live order execution**
 
 ---
@@ -48,6 +48,8 @@ Mandatory input constraints (violating any raises `FeatureInputError` before any
 | `atr_period` | `14` | `atr` |
 | `volume_sma_period` | `20` | `volume_sma` (default `volume_sma_20`) |
 | `relative_volume_period` | `20` | `relative_volume` (default `relative_volume_20`) |
+| `same_slot_volume_lookback` | `20` | Previous-session observations retained per exact IST `HH:MM` slot |
+| `same_slot_volume_min_sessions` | `10` | Minimum prior-session observations before same-slot median / relative volume is emitted |
 | `return_horizons` | `(1, 3, 6)` | `pct_returns[h]`, `log_returns[h]` |
 | `realized_volatility_window` | `20` | `realized_volatility` |
 | `volatility_regime_lookback` | `60` | `volatility_regime` |
@@ -82,7 +84,7 @@ A recursive indicator's first non-null output (e.g., `EMA50` at bar 50) is seede
 1. **First non-null value** (individual indicator warm-up complete).
 2. **Minimum burn-in readiness** (`burn_in_ready: bool`, `burn_in_status: "BURNING_IN" | "READY"`).
 
-Default formula (`DEFAULT_RECURSIVE_BURN_IN_MULTIPLIER = 5`, `BURN_IN_POLICY_VERSION = "1.0"`):
+Default formula (`DEFAULT_RECURSIVE_BURN_IN_MULTIPLIER = 5`, `BURN_IN_POLICY_VERSION = "1.1"`):
 
 ```text
 max(
@@ -120,6 +122,8 @@ $$\alpha = \frac{2}{\text{period} + 1}$$
 - `prev_close` persists across trading sessions (overnight gaps included).
 - Mean seed at bar 14 (`t = 13`); Wilder smoothing thereafter.
 
+`IntradayWilderATRIndicator` is a separate measurement: the first bar of each session contributes only `high - low`, while later bars use the prior close from the same session. Wilder smoothing is retained across sessions, but the overnight close-to-open gap is excluded from this intraday true-range series. The existing `atr` field remains the total ATR including overnight gaps; `atr_intraday` is the gap-excluded counterpart.
+
 ### D. Session VWAP Proxy (`session_vwap_proxy`)
 > **IMPORTANT LIMITATION — OHLCV Proxy, NOT Transaction-Level VWAP:**  
 > Phase 2 canonical storage contains 5-minute OHLCV candles, not individual trade prints. `session_vwap_proxy` approximates intraday VWAP from bar typical price and volume. Every `FeatureBatchSummary.warnings` includes `SESSION_VWAP_PROXY_OHLCV_ONLY`.
@@ -130,14 +134,22 @@ $$\alpha = \frac{2}{\text{period} + 1}$$
 ### E. Rolling Volume (`RollingVolumeIndicator`)
 - `volume_sma` (default `20`): mean of current candle plus previous `19` observed candles (first valid at bar 20).
 - `relative_volume` (default `20`): $V_t / \text{mean}(V_{t-20}, \dots, V_{t-1})$ (baseline **excludes** current candle; first valid at bar 21; `None` when baseline mean is `0`).
+- `volume_same_slot_median_20d`: median of observed volumes for the exact same IST `HH:MM` slot from up to the preceding 20 sessions; default minimum is 10 previous-session observations. Missing slots are skipped, not imputed.
+- `rvol_same_slot_median_20d`: current slot volume divided by that prior-session median; both outputs are `None` until the minimum history exists or when the median is zero. The current session's observation is evaluated before it is added to history, so it cannot influence its own baseline.
 
 ### F. Percentage & Logarithmic Returns (`ReturnsIndicator`)
 For $h \in \{1, 3, 6\}$: `pct = close(t)/close(t-h) - 1`, `log = ln(close(t)/close(t-h))`.
 
+`overnight_gap_return` is emitted on the first observed bar of a new exchange-local date as `open_today / previous_session_close - 1`. It is `None` on other bars and explicitly separates the close-to-open move from within-session returns.
+
 ### G. Realized Volatility (`RealizedVolatilityIndicator`)
 Unannualized sample std dev (`ddof=1`) over the latest `20` one-bar log returns (first valid at bar 21; units: dimensionless log-return std dev per observed 5m bar).
 
+`IntradayRealizedVolatilityIndicator` calculates close-to-close log returns only when consecutive bars belong to the same exchange-local date. The first bar of each session starts a new return chain and emits no intraday return. The rolling window of completed within-session returns carries across dates, but overnight returns never enter it. `realized_volatility_intraday` is the sample standard deviation (`ddof=1`) of those returns after the configured window is full.
+
 ### H. Descriptive Trend & Volatility-Regime Fields
+
+`FeatureRecord` exposes both total and decomposed descriptive measurements: `atr` / `atr_intraday`, `realized_volatility` / `realized_volatility_intraday`, plus `overnight_gap_return` and `intraday_bar_log_return`. These remain measurements only; no signal or trading recommendation is produced.
 - `ema_alignment` `(9, 20, 50)`: `"UP"`, `"DOWN"`, or `"MIXED"` (`None` until bar 50).
 - `atr_normalized_ema_spread` `(9, 20)`: `(EMA9 - EMA20) / ATR14` (`None` if missing or `ATR14 == 0.0`).
 - `volatility_regime`: compares current realized volatility against strictly **preceding** `60` valid observations using exact integer nearest-rank percentiles `rank = (p * n + 99) // 100` (`< p25` → `"LOW"`, `> p75` → `"HIGH"`, else `"NORMAL"`; first valid at bar 81).
