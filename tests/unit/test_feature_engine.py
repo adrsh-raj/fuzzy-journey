@@ -288,9 +288,10 @@ def test_rejects_duplicate_out_of_order_overlap_and_bad_sessions() -> None:
     with pytest.raises(FeatureInputError, match="out-of-order"):
         compute_features((c1, c0))
 
-    overlap = _make_candle(datetime(2026, 7, 1, 9, 17, tzinfo=IST), 100, 101, 99, 100)
-    with pytest.raises(FeatureInputError, match="overlapping"):
-        compute_features((c0, overlap))
+    # F2 5-minute IST bar-grid alignment rejects non-grid starts (e.g., 09:17) immediately.
+    off_grid = _make_candle(datetime(2026, 7, 1, 9, 17, tzinfo=IST), 100, 101, 99, 100)
+    with pytest.raises(FeatureInputError, match="not aligned"):
+        compute_features((c0, off_grid))
 
     auction = _make_candle(
         datetime(2026, 12, 7, 15, 30, tzinfo=IST),
