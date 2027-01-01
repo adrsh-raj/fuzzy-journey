@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 FEATURE_SCHEMA_VERSION = "1.0"
@@ -19,6 +20,16 @@ def _require_min_int(value: object, minimum: int, name: str) -> int:
     if checked < minimum:
         raise ValueError(f"{name} must be >= {minimum} (got {checked}).")
     return checked
+
+
+def _copy_positive_int_tuple(value: object, name: str) -> tuple[int, ...]:
+    """Defensively copy a sequence of positive integers into an immutable tuple."""
+    if isinstance(value, (str, bytes, bytearray)) or not isinstance(value, Sequence):
+        raise TypeError(f"{name} must be a tuple or sequence of positive integers.")
+    copied = tuple(_require_positive_int(item, f"{name} item") for item in value)
+    if not copied:
+        raise ValueError(f"{name} must not be empty.")
+    return copied
 
 
 @dataclass(frozen=True)
@@ -41,9 +52,7 @@ class FeatureConfig:
     feature_engine_version: str = FEATURE_ENGINE_VERSION
 
     def __post_init__(self) -> None:
-        if not self.ema_periods:
-            raise ValueError("ema_periods must not be empty.")
-        ema_checked = tuple(_require_positive_int(p, "ema_periods item") for p in self.ema_periods)
+        ema_checked = _copy_positive_int_tuple(self.ema_periods, "ema_periods")
         if len(set(ema_checked)) != len(ema_checked):
             raise ValueError(f"ema_periods must not contain duplicates (got {ema_checked!r}).")
         if ema_checked != tuple(sorted(ema_checked)):
@@ -56,11 +65,7 @@ class FeatureConfig:
         _require_positive_int(self.volume_sma_period, "volume_sma_period")
         _require_positive_int(self.relative_volume_period, "relative_volume_period")
 
-        if not self.return_horizons:
-            raise ValueError("return_horizons must not be empty.")
-        horizons_checked = tuple(
-            _require_positive_int(h, "return_horizons item") for h in self.return_horizons
-        )
+        horizons_checked = _copy_positive_int_tuple(self.return_horizons, "return_horizons")
         if len(set(horizons_checked)) != len(horizons_checked):
             raise ValueError(
                 f"return_horizons must not contain duplicates (got {horizons_checked!r})."
@@ -86,12 +91,11 @@ class FeatureConfig:
                 f"(got low={low_pct}, high={high_pct})."
             )
 
-        if len(self.ema_alignment_periods) != 3:
-            raise ValueError("ema_alignment_periods must contain exactly 3 periods.")
-        align_checked = tuple(
-            _require_positive_int(p, "ema_alignment_periods item")
-            for p in self.ema_alignment_periods
+        align_checked = _copy_positive_int_tuple(
+            self.ema_alignment_periods, "ema_alignment_periods"
         )
+        if len(align_checked) != 3:
+            raise ValueError("ema_alignment_periods must contain exactly 3 periods.")
         if not (align_checked[0] < align_checked[1] < align_checked[2]):
             raise ValueError(
                 f"ema_alignment_periods must be strictly ascending (got {align_checked!r})."
@@ -103,11 +107,9 @@ class FeatureConfig:
                 f"ema_periods {ema_checked!r} (missing {sorted(missing_align)})."
             )
 
-        if len(self.ema_spread_periods) != 2:
+        spread_checked = _copy_positive_int_tuple(self.ema_spread_periods, "ema_spread_periods")
+        if len(spread_checked) != 2:
             raise ValueError("ema_spread_periods must contain exactly 2 periods.")
-        spread_checked = tuple(
-            _require_positive_int(p, "ema_spread_periods item") for p in self.ema_spread_periods
-        )
         if spread_checked[0] >= spread_checked[1]:
             raise ValueError(
                 f"ema_spread_periods must be (fast, slow) with fast < slow "
@@ -124,6 +126,11 @@ class FeatureConfig:
             raise ValueError("feature_schema_version must not be empty.")
         if not self.feature_engine_version.strip():
             raise ValueError("feature_engine_version must not be empty.")
+
+        object.__setattr__(self, "ema_periods", ema_checked)
+        object.__setattr__(self, "return_horizons", horizons_checked)
+        object.__setattr__(self, "ema_alignment_periods", align_checked)
+        object.__setattr__(self, "ema_spread_periods", spread_checked)
 
     def to_dict(self) -> dict[str, object]:
         """Serialize configuration to a deterministic JSON-compatible dictionary."""

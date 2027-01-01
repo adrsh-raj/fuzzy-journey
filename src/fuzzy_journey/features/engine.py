@@ -10,8 +10,10 @@ from __future__ import annotations
 import math
 from collections.abc import Iterable, Mapping
 from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 
 from fuzzy_journey.data.canonical.models import CanonicalCandle
+from fuzzy_journey.data.validation.candles import DEFAULT_EXCHANGE_TIMEZONE
 from fuzzy_journey.features.config import FeatureConfig
 from fuzzy_journey.features.indicators.atr import WilderATRIndicator
 from fuzzy_journey.features.indicators.ema import EMAIndicator
@@ -40,6 +42,7 @@ from fuzzy_journey.features.models import (
 )
 
 _EXPECTED_BAR_DURATION = timedelta(minutes=5)
+_EXCHANGE_TZ = ZoneInfo(DEFAULT_EXCHANGE_TIMEZONE)
 
 
 def _parse_utc_timestamp(value: object, field_name: str, index: int) -> datetime:
@@ -89,8 +92,10 @@ def _validate_candle(
         )
     if not candle.instrument_key.strip():
         raise FeatureInputError(f"Record {index}: instrument_key must not be empty.")
-    if not candle.exchange_local_date.strip():
+    if not isinstance(candle.exchange_local_date, str) or not candle.exchange_local_date.strip():
         raise FeatureInputError(f"Record {index}: exchange_local_date must not be empty.")
+    if not isinstance(candle.exchange_local_time, str) or not candle.exchange_local_time.strip():
+        raise FeatureInputError(f"Record {index}: exchange_local_time must not be empty.")
     if candle.session_class != CONTINUOUS_SESSION_CLASS:
         raise FeatureInputError(
             f"Record {index}: only session_class={CONTINUOUS_SESSION_CLASS!r} is permitted "
@@ -109,6 +114,20 @@ def _validate_candle(
         raise FeatureInputError(
             f"Record {index}: 5m bar duration must equal 5 minutes "
             f"(got {bar_end - bar_start} for {candle.bar_start_utc}..{candle.bar_end_utc})."
+        )
+
+    ist_start = bar_start.astimezone(_EXCHANGE_TZ)
+    expected_local_date = ist_start.date().isoformat()
+    expected_local_time = ist_start.time().isoformat()
+    if candle.exchange_local_date != expected_local_date:
+        raise FeatureInputError(
+            f"Record {index}: exchange_local_date {candle.exchange_local_date!r} does not match "
+            f"bar_start_utc in {DEFAULT_EXCHANGE_TIMEZONE} ({expected_local_date!r})."
+        )
+    if candle.exchange_local_time != expected_local_time:
+        raise FeatureInputError(
+            f"Record {index}: exchange_local_time {candle.exchange_local_time!r} does not match "
+            f"bar_start_utc in {DEFAULT_EXCHANGE_TIMEZONE} ({expected_local_time!r})."
         )
 
     for price_name, price_value in (

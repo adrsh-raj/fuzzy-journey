@@ -15,6 +15,7 @@ from fuzzy_journey.features import (
     INTRADAY_GAP_WARNING,
     SESSION_VWAP_PROXY_WARNING,
     FeatureConfig,
+    FeatureEngine,
     FeatureInputError,
     compute_feature_batch,
     compute_features,
@@ -346,3 +347,95 @@ def test_empty_input_and_config_validation() -> None:
         FeatureConfig(realized_volatility_window=1)
     with pytest.raises(ValueError, match="low < high"):
         FeatureConfig(volatility_regime_low_percentile=75, volatility_regime_high_percentile=25)
+
+
+@pytest.mark.unit
+def test_rejects_mismatched_exchange_local_date_and_time_and_preserves_state() -> None:
+    t0 = datetime(2026, 7, 1, 9, 15, tzinfo=IST)
+    t1 = datetime(2026, 7, 1, 9, 20, tzinfo=IST)
+    t2 = datetime(2026, 7, 1, 9, 25, tzinfo=IST)
+    c0 = _make_candle(t0, 100.0, 101.0, 99.0, 100.0, volume=100, source_record_index=0)
+    c1 = _make_candle(t1, 100.0, 103.0, 99.5, 102.0, volume=200, source_record_index=1)
+    c2 = _make_candle(t2, 102.0, 104.0, 101.0, 103.5, volume=150, source_record_index=2)
+
+    bad_date = replace(c1, exchange_local_date="2026-07-02")
+    bad_time_wrong = replace(c1, exchange_local_time="03:50:00")  # UTC time instead of IST
+    bad_time_format = replace(c1, exchange_local_time="09:20")
+    blank_time = replace(c1, exchange_local_time="   ")
+
+    baseline_cfg = FeatureConfig(
+        ema_periods=(2, 3, 4),
+        ema_alignment_periods=(2, 3, 4),
+        ema_spread_periods=(2, 3),
+        rsi_period=2,
+        atr_period=2,
+        volume_sma_period=2,
+        relative_volume_period=2,
+        return_horizons=(1, 2),
+        realized_volatility_window=2,
+        volatility_regime_lookback=2,
+    )
+    baseline = FeatureEngine(config=baseline_cfg)
+    base_records = (baseline.step(c0), baseline.step(c1), baseline.step(c2))
+    base_summary = baseline.build_summary()
+
+    engine = FeatureEngine(config=baseline_cfg)
+    r0 = engine.step(c0)
+    assert r0 == base_records[0]
+
+    with pytest.raises(FeatureInputError, match="exchange_local_date"):
+        engine.step(bad_date)
+    with pytest.raises(FeatureInputError, match="exchange_local_time"):
+        engine.step(bad_time_wrong)
+    with pytest.raises(FeatureInputError, match="exchange_local_time"):
+        engine.step(bad_time_format)
+    with pytest.raises(FeatureInputError, match="exchange_local_time"):
+        engine.step(blank_time)
+
+    # Engine state and every indicator must be completely unaffected by rejected candles.
+    r1 = engine.step(c1)
+    r2 = engine.step(c2)
+    assert (r0, r1, r2) == base_records
+    assert engine.build_summary() == base_summary
+
+
+@pytest.mark.unit
+def test_feature_config_defensively_copies_mutable_sequences() -> None:
+    ema_periods = [3, 5, 8]
+    return_horizons = [1, 2, 4]
+    alignment_periods = [3, 5, 8]
+    spread_periods = [3, 5]
+
+    cfg = FeatureConfig(
+        ema_periods=ema_periods,  # type: ignore[arg-type]
+        return_horizons=return_horizons,  # type: ignore[arg-type]
+        ema_alignment_periods=alignment_periods,  # type: ignore[arg-type]
+        ema_spread_periods=spread_periods,  # type: ignore[arg-type]
+    )
+
+    ema_periods[0] = 99
+    ema_periods.append(120)
+    return_horizons.clear()
+    alignment_periods[2] = 99
+    spread_periods[1] = 100
+
+    assert isinstance(cfg.ema_periods, tuple)
+    assert isinstance(cfg.return_horizons, tuple)
+    assert isinstance(cfg.ema_alignment_periods, tuple)
+    assert isinstance(cfg.ema_spread_periods, tuple)
+    assert cfg.ema_periods == (3, 5, 8)
+    assert cfg.return_horizons == (1, 2, 4)
+    assert cfg.ema_alignment_periods == (3, 5, 8)
+    assert cfg.ema_spread_periods == (3, 5)
+
+    # dataclasses.replace also copies mutable inputs into immutable tuples.
+    replaced_horizons = [1, 3, 6]
+    cfg2 = replace(cfg, return_horizons=replaced_horizons)  # type: ignore[arg-type]
+    replaced_horizons.append(12)
+    assert isinstance(cfg2.return_horizons, tuple)
+    assert cfg2.return_horizons == (1, 3, 6)
+
+    with pytest.raises(TypeError, match="must be a tuple or sequence"):
+        FeatureConfig(ema_periods="358")  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="must be a tuple or sequence"):
+        FeatureConfig(return_horizons={1, 3, 6})  # type: ignore[arg-type]
