@@ -95,6 +95,20 @@ def write_json_artifact(output_path: Path, payload: Mapping[str, object]) -> Non
     _write_once_atomically(output_path, encoded)
 
 
+def write_manifest_artifact(output_path: Path, payload: Mapping[str, object]) -> None:
+    """Write a manifest plus detached checksum for accidental-tamper detection.
+
+    A detached checksum is not a signature: independently pin or back up the sidecar
+    to detect an actor who can edit both the manifest and its sidecar.
+    """
+    write_json_artifact(output_path, payload)
+    digest = compute_sha256(output_path.read_bytes())
+    _write_once_atomically(
+        output_path.with_suffix(output_path.suffix + ".sha256"),
+        (digest + "\n").encode("ascii"),
+    )
+
+
 def build_manifest(
     *,
     metadata: ProviderMetadata,
@@ -200,7 +214,7 @@ def fetch_and_persist_instruments(
         source_commit_sha=source_commit_sha,
     )
     manifest_path = output_dir / "manifests" / f"instruments_{metadata.provider}_{stamp}.json"
-    write_json_artifact(manifest_path, manifest.to_dict())
+    write_manifest_artifact(manifest_path, manifest.to_dict())
     return InstrumentIngestionResult(
         instruments=result.instruments,
         total_raw_records=result.total_raw_records,
@@ -364,7 +378,7 @@ def fetch_and_persist_sample_history(
         historical_cas_eligibility_status=validation_report.historical_cas_eligibility_status,
         source_commit_sha=source_commit_sha,
     )
-    write_json_artifact(manifest_path, manifest.to_dict())
+    write_manifest_artifact(manifest_path, manifest.to_dict())
     write_json_artifact(validation_path, validation_report.to_dict())
     return SampleHistoryIngestionResult(
         http_status=result.http_status,

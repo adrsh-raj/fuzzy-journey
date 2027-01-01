@@ -89,6 +89,23 @@ CREATE TABLE IF NOT EXISTS canonical_candles (
     )
 );
 
+CREATE TABLE IF NOT EXISTS canonical_observations (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    canonical_candle_id INTEGER NOT NULL REFERENCES canonical_candles(id) ON DELETE CASCADE,
+    provider TEXT NOT NULL,
+    source_raw_sha256 TEXT NOT NULL,
+    source_record_index INTEGER NOT NULL CHECK (source_record_index >= 0),
+    original_source_timestamp TEXT NOT NULL,
+    trading_symbol TEXT,
+    raw_file_path TEXT NOT NULL,
+    manifest_file_path TEXT NOT NULL,
+    retrieved_at_utc TEXT NOT NULL,
+    UNIQUE (canonical_candle_id, source_raw_sha256, source_record_index)
+);
+
+CREATE INDEX IF NOT EXISTS idx_observations_canonical
+    ON canonical_observations (canonical_candle_id);
+
 CREATE INDEX IF NOT EXISTS idx_canonical_instrument_start
     ON canonical_candles (instrument_key, bar_start_utc);
 
@@ -506,8 +523,9 @@ class SQLiteCanonicalStore:
                     ),
                 )
                 existing = cur.fetchone()
+                canonical_candle_id: int | None = None
                 if existing is None:
-                    conn.execute(
+                    insert_cursor = conn.execute(
                         """
                         INSERT INTO canonical_candles (
                             exchange, segment, instrument_key, trading_symbol, interval,
@@ -556,12 +574,14 @@ class SQLiteCanonicalStore:
                             json.dumps(list(candle.quality_flags)),
                         ),
                     )
+                    canonical_candle_id = int(insert_cursor.lastrowid)
                     accepted_inserted += 1
                     if after_insert_hook is not None:
                         after_insert_hook(offset + 1)
                 else:
                     changed_fields = _compare_with_existing(existing, candle)
                     if not changed_fields:
+                        canonical_candle_id = int(existing["id"])
                         dup_unchanged += 1
                     else:
                         conflicts += 1
@@ -573,6 +593,28 @@ class SQLiteCanonicalStore:
                                 changed_fields=changed_fields,
                             )
                         )
+
+                if canonical_candle_id is not None:
+                    conn.execute(
+                        """
+                        INSERT OR IGNORE INTO canonical_observations (
+                            canonical_candle_id, provider, source_raw_sha256,
+                            source_record_index, original_source_timestamp, trading_symbol,
+                            raw_file_path, manifest_file_path, retrieved_at_utc
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            canonical_candle_id,
+                            candle.provider,
+                            candle.source_raw_sha256,
+                            candle.source_record_index,
+                            candle.original_source_timestamp,
+                            candle.trading_symbol,
+                            batch.source.raw_file_path,
+                            batch.source.manifest_file_path,
+                            batch.source.retrieved_at_utc,
+                        ),
+                    )
 
             for q in quarantine_to_write:
                 conn.execute(
