@@ -17,6 +17,7 @@ from zoneinfo import ZoneInfo
 from fuzzy_journey.data.canonical.models import CanonicalCandle
 from fuzzy_journey.data.validation.candles import ExchangeCalendar
 from fuzzy_journey.data.validation.schedules import (
+    CAS_INITIAL_EFFECTIVE_DATE,
     NSE_EQ_CAS_FROM_2026_12_07_V1,
     NSE_EQ_CAS_PRE_2026_12_07_V1,
     NSE_EQ_NON_CAS_V1,
@@ -409,6 +410,52 @@ def _reconcile_cas_eligibility(
         )
 
 
+def _has_declared_cas_metadata(ctx: SessionContext) -> bool:
+    return (
+        ctx.cas_eligible is not None
+        or ctx.cas_eligible_as_of_date is not None
+        or ctx.historical_cas_eligibility_confirmed
+    )
+
+
+def _validate_special_session_cas_eligibility(
+    candle: CanonicalCandle,
+    index: int,
+    bar_date: date,
+    schedule: SessionSchedule,
+    ctx: SessionContext,
+) -> None:
+    """Enforce identical Phase 2 CAS eligibility rules on both special-session branches (R14)."""
+    if _has_declared_cas_metadata(ctx) or bar_date < CAS_INITIAL_EFFECTIVE_DATE:
+        resolved = resolve_session_schedule(
+            bar_date,
+            cas_eligible=ctx.cas_eligible,
+            cas_eligible_as_of_date=ctx.cas_eligible_as_of_date,
+            historical_cas_eligibility_confirmed=ctx.historical_cas_eligibility_confirmed,
+            special_session_bounds=(schedule.continuous_start, schedule.continuous_end),
+        )
+        _reconcile_cas_eligibility(candle, index, resolved.eligibility_status, schedule.schedule_id)
+        return
+
+    # Post-CAS (>= 2026-08-03) with SessionContext omitting all CAS flags:
+    # reject impossible pre-CAS ("NOT_APPLICABLE") or unknown status strings, and
+    # reject internally contradictory confirmed status pairs.
+    valid_post_cas = ("CONFIRMED_ELIGIBLE", "CONFIRMED_NOT_ELIGIBLE", "NOT_ASSESSED")
+    if candle.historical_cas_eligibility_status not in valid_post_cas:
+        raise FeatureInputError(
+            f"Record {index}: schedule {schedule.schedule_id!r} on {bar_date.isoformat()} "
+            f"requires historical_cas_eligibility_status in {list(valid_post_cas)!r} "
+            f"(got {candle.historical_cas_eligibility_status!r})."
+        )
+    if candle.historical_cas_eligibility_status in {
+        "CONFIRMED_ELIGIBLE",
+        "CONFIRMED_NOT_ELIGIBLE",
+    }:
+        _reconcile_cas_eligibility(
+            candle, index, candle.historical_cas_eligibility_status, schedule.schedule_id
+        )
+
+
 def validate_grid_and_session(
     candle: CanonicalCandle,
     index: int,
@@ -451,6 +498,8 @@ def validate_grid_and_session(
                 f"Record {index}: session_schedule_id {candle.session_schedule_id!r} does not "
                 f"match special schedule {special.schedule_id!r} for {bar_date.isoformat()}."
             )
+        # R14: Apply the same Phase 2 CAS eligibility boundary as Branch 2.
+        _validate_special_session_cas_eligibility(candle, index, bar_date, special, ctx)
         if classify_bar_time(bar_time, special) != SESSION_CLASS_CONTINUOUS:
             raise FeatureInputError(
                 f"Record {index}: local time {bar_time.isoformat()} is outside continuous window "
@@ -480,23 +529,8 @@ def validate_grid_and_session(
                 f"match expected {schedule.schedule_id!r} for special session "
                 f"{bar_date.isoformat()}."
             )
-        # H-E: Reconcile CAS eligibility when SessionContext declares CAS metadata,
-        # and always reject internally contradictory confirmed CAS status pairs.
-        if (
-            ctx.cas_eligible is not None
-            or ctx.cas_eligible_as_of_date is not None
-            or ctx.historical_cas_eligibility_confirmed
-        ):
-            _reconcile_cas_eligibility(
-                candle, index, resolved.eligibility_status, schedule.schedule_id
-            )
-        elif candle.historical_cas_eligibility_status in {
-            "CONFIRMED_ELIGIBLE",
-            "CONFIRMED_NOT_ELIGIBLE",
-        }:
-            _reconcile_cas_eligibility(
-                candle, index, candle.historical_cas_eligibility_status, schedule.schedule_id
-            )
+        # R14 / H-E / Adv8b: Shared CAS eligibility check with Branch 1.
+        _validate_special_session_cas_eligibility(candle, index, bar_date, schedule, ctx)
         if classify_bar_time(bar_time, schedule) != SESSION_CLASS_CONTINUOUS:
             raise FeatureInputError(
                 f"Record {index}: local time {bar_time.isoformat()} is outside continuous window "
@@ -558,11 +592,7 @@ def validate_grid_and_session(
     expected_elig = _EXPECTED_ELIGIBILITY_BY_SCHEDULE_ID[builtin.schedule_id]
     _reconcile_cas_eligibility(candle, index, expected_elig, builtin.schedule_id)
 
-    if ctx is not None and (
-        ctx.cas_eligible is not None
-        or ctx.cas_eligible_as_of_date is not None
-        or ctx.historical_cas_eligibility_confirmed
-    ):
+    if ctx is not None and _has_declared_cas_metadata(ctx):
         expected, expected_ctx_elig = _resolve_expected_schedule_and_status(bar_date, ctx)
         if candle.session_schedule_id != expected.schedule_id:
             raise FeatureInputError(
