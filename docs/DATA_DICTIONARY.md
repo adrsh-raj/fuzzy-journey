@@ -1,6 +1,6 @@
-# Data Dictionary (Phase 1)
+# Data Dictionary (Phase 1 and Phase 2)
 
-Covers raw and parsed Phase 1 artifacts only. Canonical Phase 2 storage schemas (e.g., PostgreSQL/TimescaleDB tables) are not yet defined or implemented.
+Covers Phase 1 raw/parsed artifacts and Phase 2 canonical SQLite storage, provenance, and validation contracts. PostgreSQL/TimescaleDB deployment is not implemented.
 
 ## 1. Watchlist Config (`configs/instruments.yaml`)
 
@@ -172,16 +172,35 @@ Stored locally in SQLite (`<data_dir>/canonical/fuzzy_journey.sqlite3`; see [ADR
 - `normalize_raw_artifact()` enforces the same guard directly as defense-in-depth.
 - Individual provider candle timestamps are still interpreted using their **actual** timezone offset when converting to canonical UTC (`bar_start_utc`, `bar_end_utc`) and `Asia/Kolkata` (`exchange_local_date`, `exchange_local_time`), attaching `NON_EXCHANGE_SOURCE_OFFSET` when the source offset is not `+05:30`.
 
-### Replay-Equivalence Contract (Identity vs. Material Equality)
+### Replay-Equivalence Contract (Canonical Observation Identity vs. Source Provenance)
 
 Uniqueness key: `(provider, instrument_key, interval, bar_start_utc, corporate_action_adjustment_status, normalization_version)`.
 
-A matching uniqueness key alone does **not** prove an unchanged replay. `CanonicalCandle.replay_equivalence_map()` and `diff_canonical_fields()` form the single shared comparison contract used across in-batch deduplication, cross-artifact SQLite ingestion, and `--dry-run` simulation.
+A matching uniqueness key alone does **not** prove an unchanged replay. `CanonicalCandle.replay_equivalence_map()` and `diff_canonical_fields()` compare the canonical market observation and its normalization/session interpretation, not the delivery-specific evidence record.
 
-- **Material fields compared (28 persisted columns):** `exchange`, `segment`, `instrument_key`, `trading_symbol`, `interval`, `bar_start_utc`, `bar_end_utc`, `exchange_local_date`, `exchange_local_time`, `original_source_timestamp`, `open`, `high`, `low`, `close`, `volume`, `open_interest`, `session_class`, `session_classification_version`, `session_schedule_id`, `cas_eligible_status`, `historical_cas_eligibility_status`, `provider`, `source_raw_sha256`, `source_record_index`, `corporate_action_adjustment_status`, `normalization_version`, `schema_version`, and sorted unique `quality_flags`.
-- **Intentionally excluded operational field:** `ingested_at_utc` (re-running identical data later must not produce a spurious conflict solely due to wall-clock execution time).
-- **In-batch note:** Within one raw artifact array, two distinct positions cannot share `source_record_index`, so only `source_record_index` is ignored for in-batch duplicate detection; cross-artifact SQLite replay compares **all 28** material fields including `source_raw_sha256` and `source_record_index`.
-- **Metadata-only changes:** Any change to `quality_flags` (e.g., changing `--outlier-max-range-pct`), `cas_eligible_status`, `historical_cas_eligibility_status`, `session_class`, `session_schedule_id`, or source provenance under the same `normalization_version` produces **`source_conflict`** (never `duplicate_unchanged`). Existing canonical rows are never overwritten; use a new `normalization_version` to store revised normalization policies separately.
+- **Compared canonical observation fields:** `exchange`, `segment`, `instrument_key`, `interval`, `bar_start_utc`, `bar_end_utc`, `exchange_local_date`, `exchange_local_time`, `open`, `high`, `low`, `close`, `volume`, `open_interest`, `session_class`, `session_classification_version`, `session_schedule_id`, `cas_eligible_status`, `historical_cas_eligibility_status`, `provider`, `corporate_action_adjustment_status`, `normalization_version`, `schema_version`, and sorted unique `quality_flags`.
+- **Source-provenance fields excluded from observation identity:** `source_raw_sha256`, `source_record_index`, `original_source_timestamp`, and `trading_symbol`. They are retained in the append-only `canonical_observations` table, linked to the canonical candle, so an equivalent re-fetch can add provenance without being mislabeled as a market-data conflict.
+- **Operational execution field:** `ingested_at_utc` is also excluded; replaying the same evidence later must not conflict only because wall-clock ingestion time differs.
+- **Metadata/policy changes:** Changes to OHLCV, interval/timing, session/CAS interpretation, corporate-action status, normalization version, schema version, or quality flags remain material and produce `source_conflict` under an existing uniqueness key. Existing canonical rows are not overwritten.
+
+### Append-only Source Provenance (`canonical_observations`)
+
+Each delivered source observation is retained separately from canonical market-observation identity:
+
+| Field | SQLite Type | Constraints / Notes |
+|---|---|---|
+| `canonical_candle_id` | INTEGER | Foreign key to `canonical_candles.id`; delete cascade |
+| `provider` | TEXT | Source provider identifier |
+| `source_raw_sha256` | TEXT | SHA-256 of immutable raw artifact |
+| `source_record_index` | INTEGER | Zero-based position in the source payload |
+| `original_source_timestamp` | TEXT | Exact provider timestamp string |
+| `trading_symbol` | TEXT | null | Snapshot metadata, not identity |
+| `raw_file_path` | TEXT | Relative raw artifact path |
+| `manifest_file_path` | TEXT | Relative source manifest path |
+| `retrieved_at_utc` | TEXT | Provider retrieval watermark |
+| — | — | Unique on `(canonical_candle_id, source_raw_sha256, source_record_index)` |
+
+Equivalent re-fetches create another source-provenance link without replacing the canonical candle. The table is append-oriented; `INSERT OR IGNORE` makes the same evidence link idempotent.
 
 ### Row-Level Outcomes
 
@@ -205,3 +224,5 @@ A matching uniqueness key alone does **not** prove an unchanged replay. `Canonic
 **Evidence guarantee for `raw_payload_json`:** On both row-level quarantine and cross-artifact conflicts, `raw_payload_json` is populated directly from the parsed source row carried in `NormalizationBatch.raw_payload_by_index` (never reconstructed from OHLCV subsets), preserving extra provider fields and parsed JSON types (`int` vs. `float`, `bool`, `null`, nested objects/arrays). Because JSON re-serialization may alter original whitespace or numeric token text, **the immutable raw file referenced by `source_raw_file_path`, verified by `source_raw_sha256`, and indexed by `source_record_index` remains the authoritative byte-level source record.**
 
 Canonical manifests (`<data_dir>/manifests/canonical_<provider>_<safe_key>_<interval>_<from>_<to>_nv<ver>.json`) record relative paths only (no absolute user paths or credentials), `run_id`, `run_key`, `status`, `dry_run`, `database_modified`, source SHA256, schema/normalization/session versions, schedule IDs/sources, row-outcome counts, `zero_volume_accepted`, `outlier_flagged_accepted`, separate `continuous_accepted` / `closing_auction_accepted`, missing intervals/trading dates, `coverage_status`, `warnings`, `provenance`, and `source_commit_sha`.
+
+**Manifest integrity note:** canonical manifest writers publish a detached `.sha256` sidecar. This detects accidental or one-sided alteration, but it is **not** a digital signature. A checksum and its manifest can both be replaced by an actor who controls both; pin or back up the expected checksum independently for stronger tamper evidence.
