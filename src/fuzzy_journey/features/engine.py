@@ -548,9 +548,7 @@ class FeatureEngine:
         intraday_bar_log_return, realized_volatility_intraday = work_realized_vol_intraday.update(
             validated.exchange_local_date, validated.close
         )
-        volatility_regime_intraday = work_vol_regime_intraday.update(
-            realized_volatility_intraday
-        )
+        volatility_regime_intraday = work_vol_regime_intraday.update(realized_volatility_intraday)
         atr_intraday = work_atr_intraday.update(
             validated.exchange_local_date,
             validated.high,

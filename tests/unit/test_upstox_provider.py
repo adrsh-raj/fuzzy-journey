@@ -34,6 +34,8 @@ class _ChunkedBody(httpx.SyncByteStream):
 
     def close(self) -> None:
         return None
+
+
 RELIANCE = InstrumentRecord(
     trading_symbol="RELIANCE",
     name="RELIANCE INDUSTRIES LTD",
