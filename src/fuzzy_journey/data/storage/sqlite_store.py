@@ -46,15 +46,19 @@ CREATE TABLE IF NOT EXISTS canonical_candles (
     instrument_key TEXT NOT NULL,
     trading_symbol TEXT,
     interval TEXT NOT NULL CHECK (interval = '5m'),
-    bar_start_utc TEXT NOT NULL,
-    bar_end_utc TEXT NOT NULL CHECK (bar_end_utc > bar_start_utc),
+    bar_start_utc TEXT NOT NULL CHECK (length(bar_start_utc) = 25 AND substr(bar_start_utc, -6) = '+00:00'),
+    bar_end_utc TEXT NOT NULL CHECK (
+        length(bar_end_utc) = 25
+        AND substr(bar_end_utc, -6) = '+00:00'
+        AND julianday(bar_end_utc) > julianday(bar_start_utc)
+    ),
     exchange_local_date TEXT NOT NULL,
     exchange_local_time TEXT NOT NULL,
     original_source_timestamp TEXT NOT NULL,
-    open REAL NOT NULL CHECK (open > 0),
-    high REAL NOT NULL CHECK (high > 0),
-    low REAL NOT NULL CHECK (low > 0),
-    close REAL NOT NULL CHECK (close > 0),
+    open REAL NOT NULL CHECK (typeof(open) IN ('integer','real') AND open > 0 AND open < 1.7976931348623157e308),
+    high REAL NOT NULL CHECK (typeof(high) IN ('integer','real') AND high > 0 AND high < 1.7976931348623157e308),
+    low REAL NOT NULL CHECK (typeof(low) IN ('integer','real') AND low > 0 AND low < 1.7976931348623157e308),
+    close REAL NOT NULL CHECK (typeof(close) IN ('integer','real') AND close > 0 AND close < 1.7976931348623157e308),
     volume INTEGER NOT NULL CHECK (volume >= 0),
     open_interest INTEGER CHECK (open_interest IS NULL OR open_interest >= 0),
     session_class TEXT NOT NULL CHECK (
@@ -203,7 +207,7 @@ def _row_to_canonical_candle(row: sqlite3.Row) -> CanonicalCandle:
         exchange=str(row["exchange"]),
         segment=str(row["segment"]),
         instrument_key=str(row["instrument_key"]),
-        trading_symbol=str(row["trading_symbol"]) if row["trading_symbol"] else None,
+        trading_symbol=str(row["trading_symbol"]) if row["trading_symbol"] is not None else None,
         interval=str(row["interval"]),
         bar_start_utc=str(row["bar_start_utc"]),
         bar_end_utc=str(row["bar_end_utc"]),

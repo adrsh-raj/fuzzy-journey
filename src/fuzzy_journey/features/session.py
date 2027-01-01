@@ -345,7 +345,7 @@ class SessionContext:
         """True only when a trusted calendar establishes holidays/trading dates."""
         if self.calendar is None:
             return False
-        return self.calendar.calendar_complete or self.calendar.known_trading_dates is not None
+        return self.calendar.calendar_complete or bool(self.calendar.known_trading_dates)
 
     @property
     def calendar_validation_status(self) -> CalendarValidationStatus:

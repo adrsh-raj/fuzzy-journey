@@ -29,8 +29,9 @@ import json
 import sys
 from collections import Counter
 from collections.abc import Sequence
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from fuzzy_journey.config import (
     DEFAULT_UPSTOX_BASE_URL,
@@ -328,7 +329,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                 instruments=master.instruments,
                 cas_eligible=record.cas_eligible,
                 cas_eligible_status=record.cas_eligible_status,
-                cas_eligible_as_of_date=date.fromisoformat(record.downloaded_at[:10]),
+                cas_eligible_as_of_date=datetime.fromisoformat(
+                    record.downloaded_at.replace("Z", "+00:00")
+                ).astimezone(ZoneInfo("Asia/Kolkata")).date(),
                 historical_cas_eligibility_confirmed=False,
                 source_commit_sha=source_commit_sha,
             )

@@ -185,7 +185,12 @@ def _require_number(value: object, *, field_name: str, row_index: int) -> float:
         raise ProviderContractError(
             f"Candle row {row_index} field '{field_name}' must be a number."
         )
-    return float(value)
+    number = float(value)
+    if not math.isfinite(number):
+        raise ProviderContractError(
+            f"Candle row {row_index} field '{field_name}' must be finite."
+        )
+    return number
 
 
 def _require_int(value: object, *, field_name: str, row_index: int) -> int:
@@ -202,8 +207,11 @@ def parse_historical_response(raw_body: bytes) -> tuple[tuple[CandleRecord, ...]
     Returns ``(candles, raw_timestamp_strings)``.
     """
     try:
-        payload = json.loads(raw_body.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        payload = json.loads(
+            raw_body.decode("utf-8"),
+            parse_constant=lambda token: (_ for _ in ()).throw(ValueError(f"Invalid JSON constant {token}")),
+        )
+    except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
         raise ProviderContractError(f"Malformed historical JSON response: {exc}") from exc
 
     if not isinstance(payload, Mapping):
@@ -235,19 +243,33 @@ def parse_historical_response(raw_body: bytes) -> tuple[tuple[CandleRecord, ...]
                 f"Candle row {index} has unparseable ISO timestamp."
             ) from exc
 
+        if parsed_ts.tzinfo is None or parsed_ts.utcoffset() is None:
+            raise ProviderContractError(f"Candle row {index} timestamp must include a timezone offset.")
         open_interest: int | None = None
         if len(row) >= 7 and row[6] is not None:
             open_interest = _require_int(row[6], field_name="open_interest", row_index=index)
+            if open_interest < 0:
+                raise ProviderContractError(f"Candle row {index} open_interest must be non-negative.")
+
+        open_price = _require_number(row[1], field_name="open", row_index=index)
+        high_price = _require_number(row[2], field_name="high", row_index=index)
+        low_price = _require_number(row[3], field_name="low", row_index=index)
+        close_price = _require_number(row[4], field_name="close", row_index=index)
+        volume_value = _require_int(row[5], field_name="volume", row_index=index)
+        if volume_value < 0:
+            raise ProviderContractError(f"Candle row {index} volume must be non-negative.")
+        if high_price < max(open_price, close_price) or low_price > min(open_price, close_price) or high_price < low_price:
+            raise ProviderContractError(f"Candle row {index} contains inconsistent OHLC values.")
 
         raw_timestamps.append(raw_ts.strip())
         candles.append(
             CandleRecord(
                 timestamp=parsed_ts,
-                open=_require_number(row[1], field_name="open", row_index=index),
-                high=_require_number(row[2], field_name="high", row_index=index),
-                low=_require_number(row[3], field_name="low", row_index=index),
-                close=_require_number(row[4], field_name="close", row_index=index),
-                volume=_require_int(row[5], field_name="volume", row_index=index),
+                open=open_price,
+                high=high_price,
+                low=low_price,
+                close=close_price,
+                volume=volume_value,
                 open_interest=open_interest,
             )
         )

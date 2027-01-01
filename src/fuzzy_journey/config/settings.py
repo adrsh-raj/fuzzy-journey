@@ -12,6 +12,7 @@ import hmac
 import logging
 import os
 import re
+import traceback
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -155,7 +156,11 @@ class SecretRedactingFilter(logging.Filter):
             if redacted != message:
                 record.msg = redacted
                 record.args = None
-            if record.exc_text is not None:
+            if record.exc_info is not None:
+                exception_text = "".join(traceback.format_exception(*record.exc_info))
+                record.exc_text = redact_secrets(exception_text, self._secrets)
+                record.exc_info = None
+            elif record.exc_text is not None:
                 record.exc_text = redact_secrets(record.exc_text, self._secrets)
         return True
 
@@ -417,6 +422,9 @@ def load_config(
             ZoneInfo(timezone)
         except (ZoneInfoNotFoundError, ValueError):
             errors.append(f"{_VAR_TIMEZONE} is not a recognized IANA timezone.")
+        else:
+            if timezone != "Asia/Kolkata":
+                errors.append(f"{_VAR_TIMEZONE} must be 'Asia/Kolkata' for NSE market data.")
 
     bar_interval = merged.get(_VAR_BAR_INTERVAL, "5m").strip()
     if bar_interval not in _VALID_BAR_INTERVALS:
