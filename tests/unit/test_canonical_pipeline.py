@@ -8,6 +8,8 @@ import math
 from dataclasses import replace
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
+from types import MappingProxyType
+from typing import cast
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -679,3 +681,70 @@ def test_cross_artifact_conflict_preserves_complete_source_row_and_reference(
         stripped_batch = replace(batch_b, raw_payload_by_index={})
         with pytest.raises(CanonicalPipelineError, match="refusing lossy OHLCV reconstruction"):
             store.ingest_batch(stripped_batch)
+
+
+@pytest.mark.unit
+def test_normalization_batch_raw_payload_by_index_is_immutable(tmp_path: Path) -> None:
+    rows: list[object] = [["2026-12-07T09:15:00+05:30", 100.0, 101.0, 99.0, 100.5, 500]]
+    mp, _, raw_bytes = _write_phase1_fixture(tmp_path, rows)
+    src = load_phase1_manifest(mp, data_dir=tmp_path)
+    base_batch = normalize_raw_artifact(src, raw_bytes, ingested_at_utc=FIXED_INGEST)
+
+    # Test A: Defensive copy isolates batch from caller dictionary mutation.
+    mutable_payloads: dict[int, str] = {0: '["original"]'}
+    batch = replace(base_batch, raw_payload_by_index=mutable_payloads)
+    mutable_payloads[0] = '["tampered"]'
+    mutable_payloads[1] = '["injected"]'
+    assert isinstance(batch.raw_payload_by_index, MappingProxyType)
+    assert batch.raw_payload_by_index[0] == '["original"]'
+    assert 1 not in batch.raw_payload_by_index
+
+    # Test B: Direct mutation through batch.raw_payload_by_index raises TypeError.
+    with pytest.raises(TypeError):
+        cast(dict[int, str], batch.raw_payload_by_index)[0] = '["mutated"]'
+
+    # Test C: dataclasses.replace() keeps raw_payload_by_index immutable.
+    replaced = replace(batch, coverage_status="INCOMPLETE")
+    assert isinstance(replaced.raw_payload_by_index, MappingProxyType)
+    assert replaced.raw_payload_by_index[0] == '["original"]'
+    with pytest.raises(TypeError):
+        cast(dict[int, str], replaced.raw_payload_by_index)[0] = '["mutated"]'
+
+    # Default empty mapping is also immutable.
+    default_batch = NormalizationBatch(
+        source=src,
+        schema_version=base_batch.schema_version,
+        normalization_version=base_batch.normalization_version,
+        session_classification_version=base_batch.session_classification_version,
+        session_schedule_ids=base_batch.session_schedule_ids,
+        session_schedule_sources=base_batch.session_schedule_sources,
+        historical_cas_eligibility_status=base_batch.historical_cas_eligibility_status,
+        ingested_at_utc=base_batch.ingested_at_utc,
+        outlier_max_bar_range_pct=base_batch.outlier_max_bar_range_pct,
+        total_input_records=0,
+        accepted_candles=(),
+        quarantine_records=(),
+        in_batch_duplicates_unchanged=0,
+        in_batch_source_conflicts=0,
+        zero_volume_accepted=0,
+        outlier_flagged_accepted=0,
+        continuous_accepted=0,
+        closing_auction_accepted=0,
+        missing_continuous_intervals=(),
+        missing_closing_auction_intervals=(),
+        missing_trading_dates=(),
+        coverage_status="NO_DATA",
+        warnings=(),
+    )
+    assert isinstance(default_batch.raw_payload_by_index, MappingProxyType)
+    assert dict(default_batch.raw_payload_by_index) == {}
+    with pytest.raises(TypeError):
+        cast(dict[int, str], default_batch.raw_payload_by_index)[0] = '["x"]'
+
+    # Key/value validation rejects negative/bool keys and non-string values.
+    with pytest.raises(ValueError, match="non-negative int"):
+        replace(base_batch, raw_payload_by_index={-1: "[]"})
+    with pytest.raises(ValueError, match="non-negative int"):
+        replace(base_batch, raw_payload_by_index=cast(dict[int, str], {True: "[]"}))
+    with pytest.raises(TypeError, match="must be str"):
+        replace(base_batch, raw_payload_by_index=cast(dict[int, str], {0: 123}))

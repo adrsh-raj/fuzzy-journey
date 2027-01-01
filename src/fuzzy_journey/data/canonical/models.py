@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from dataclasses import asdict, dataclass, field
 from enum import StrEnum
+from types import MappingProxyType
 
 CANONICAL_SCHEMA_VERSION = "1.0"
 DEFAULT_NORMALIZATION_VERSION = "1.0"
@@ -207,7 +208,22 @@ class NormalizationBatch:
     missing_trading_dates: tuple[str, ...]
     coverage_status: str
     warnings: tuple[str, ...]
-    raw_payload_by_index: Mapping[int, str] = field(default_factory=dict)
+    raw_payload_by_index: Mapping[int, str] = field(default_factory=lambda: MappingProxyType({}))
+
+    def __post_init__(self) -> None:
+        copied: dict[int, str] = {}
+        for key, value in self.raw_payload_by_index.items():
+            if isinstance(key, bool) or not isinstance(key, int) or key < 0:
+                raise ValueError(
+                    f"raw_payload_by_index key must be a non-negative int (got {key!r})."
+                )
+            if not isinstance(value, str):
+                raise TypeError(
+                    f"raw_payload_by_index value for index {key} must be str "
+                    f"(got {type(value).__name__})."
+                )
+            copied[key] = value
+        object.__setattr__(self, "raw_payload_by_index", MappingProxyType(copied))
 
 
 @dataclass(frozen=True)
