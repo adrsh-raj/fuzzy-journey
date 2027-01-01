@@ -197,7 +197,7 @@ def test_manifest_sidecar_rejects_metadata_tampering_and_legacy_opt_in(tmp_path:
         tmp_path, [row], raw_name="malformed-sidecar.json", manifest_name="malformed-sidecar.json"
     )
     malformed.with_suffix(malformed.suffix + ".sha256").write_bytes(bytes([255, 254]))
-    with pytest.raises(RawArtifactVerificationError, match="Unable to read.*sidecar"):
+    with pytest.raises(RawArtifactVerificationError, match=r"Unable to read.*sidecar"):
         load_phase1_manifest(malformed, data_dir=tmp_path)
 
 
