@@ -894,8 +894,8 @@ class TradingCalendarSnapshot:
         window = matching_windows[0]
         cont_start = window.continuous_start
         cont_end = window.continuous_end
-        cas_start: time | None = None
-        cas_end: time | None = None
+        window_cas_start: time | None = None
+        window_cas_end: time | None = None
         eligibility_status: str
         cas_applicability: str
 
@@ -915,10 +915,17 @@ class TradingCalendarSnapshot:
             elif cas_eligible:
                 cont_start = window.cas_continuous_start
                 cont_end = window.cas_continuous_end
-                cas_start = window.closing_auction_start
-                cas_end = window.closing_auction_end
-                eligibility_status = "CONFIRMED_ELIGIBLE"
-                cas_applicability = "cas_eligible"
+                if (
+                    window.closing_auction_start is not None
+                    and window.closing_auction_end is not None
+                ):
+                    window_cas_start = window.closing_auction_start
+                    window_cas_end = window.closing_auction_end
+                    eligibility_status = "CONFIRMED_ELIGIBLE"
+                    cas_applicability = "cas_eligible"
+                else:
+                    eligibility_status = "NOT_ASSESSED"
+                    cas_applicability = "unconfirmed"
             else:
                 eligibility_status = "CONFIRMED_NOT_ELIGIBLE"
                 cas_applicability = "non_cas"
@@ -943,10 +950,10 @@ class TradingCalendarSnapshot:
             cas_applicability=cas_applicability,
             continuous_start=cont_start,
             continuous_end=cont_end,
-            closing_auction_start=cas_start,
-            closing_auction_end=cas_end,
+            closing_auction_start=window_cas_start,
+            closing_auction_end=window_cas_end,
             closing_auction_wall_window=(
-                window.closing_auction_wall_window if cas_start is not None else None
+                window.closing_auction_wall_window if window_cas_start is not None else None
             ),
         )
         return ResolvedCalendarDay(
