@@ -777,23 +777,28 @@ def evaluate_completeness(
 def write_completeness_report(
     report: CompletenessReport,
     *,
-    json_path: Path,
+    json_path: Path | None = None,
     csv_path: Path | None = None,
-) -> tuple[Path, Path | None]:
-    """Persist deterministic JSON (+ detached SHA-256 sidecar) and optional CSV."""
-    encoded_json = (
-        json.dumps(report.to_dict(), indent=2, sort_keys=True, allow_nan=False) + "\n"
-    ).encode("utf-8")
-    target_json = json_path
-    if target_json.exists() and target_json.read_bytes() != encoded_json:
-        suffix = hashlib.sha256(encoded_json).hexdigest()[:16]
-        target_json = target_json.with_name(f"{target_json.stem}_{suffix}{target_json.suffix}")
-    _write_once_bytes(target_json, encoded_json)
-    digest = hashlib.sha256(encoded_json).hexdigest()
-    _write_once_bytes(
-        target_json.with_suffix(target_json.suffix + ".sha256"),
-        (digest + "\n").encode("ascii"),
-    )
+) -> tuple[Path | None, Path | None]:
+    """Persist deterministic JSON and/or CSV without overwriting prior evidence."""
+    target_json: Path | None = None
+    if json_path is not None:
+        encoded_json = (
+            json.dumps(report.to_dict(), indent=2, sort_keys=True, allow_nan=False) + "\n"
+        ).encode("utf-8")
+        target_json = json_path
+        if target_json.exists() and target_json.read_bytes() != encoded_json:
+            suffix = hashlib.sha256(encoded_json).hexdigest()[:16]
+            target_json = target_json.with_name(
+                f"{target_json.stem}_{suffix}{target_json.suffix}"
+            )
+        _write_once_bytes(target_json, encoded_json)
+        digest = hashlib.sha256(encoded_json).hexdigest()
+        _write_once_bytes(
+            target_json.with_suffix(target_json.suffix + ".sha256"),
+            (digest + "\n").encode("ascii"),
+        )
+
     saved_csv: Path | None = None
     if csv_path is not None:
         encoded_csv = report.to_csv().encode("utf-8")
