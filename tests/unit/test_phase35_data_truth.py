@@ -739,9 +739,11 @@ def test_snapshot_distinguishes_bod_metadata_revisions_from_market_revisions() -
     assert metadata_snapshot.payload["observation_revisions_count"] == 1
     assert metadata_snapshot.payload["observation_metadata_revisions_count"] == 1
     assert metadata_snapshot.payload["observation_material_revisions_count"] == 0
+    metadata_reasons = metadata_snapshot.payload["snapshot_blocking_reasons"]
+    assert isinstance(metadata_reasons, list)
     assert not any(
-        reason.startswith("OBSERVATION_REVISIONS_REQUIRE_REVIEW")
-        for reason in metadata_snapshot.payload["snapshot_blocking_reasons"]
+        isinstance(reason, str) and reason.startswith("OBSERVATION_REVISIONS_REQUIRE_REVIEW")
+        for reason in metadata_reasons
     )
 
     market_snapshot = build_dataset_snapshot(
@@ -751,9 +753,9 @@ def test_snapshot_distinguishes_bod_metadata_revisions_from_market_revisions() -
     assert market_snapshot.payload["observation_revisions_count"] == 1
     assert market_snapshot.payload["observation_metadata_revisions_count"] == 0
     assert market_snapshot.payload["observation_material_revisions_count"] == 1
-    assert "OBSERVATION_REVISIONS_REQUIRE_REVIEW(1)" in (
-        market_snapshot.payload["snapshot_blocking_reasons"]
-    )
+    market_reasons = market_snapshot.payload["snapshot_blocking_reasons"]
+    assert isinstance(market_reasons, list)
+    assert "OBSERVATION_REVISIONS_REQUIRE_REVIEW(1)" in market_reasons
 
 
 @pytest.mark.unit
