@@ -103,19 +103,21 @@ class InstrumentLifecycle:
             or any(ch not in "0123456789abcdef" for ch in digest)
         ):
             return False
-        if not self.retrieved_at_utc:
+        raw_retrieved_at = self.retrieved_at_utc
+        if raw_retrieved_at is None or not raw_retrieved_at.strip():
             return False
         try:
-            normalized = self.retrieved_at_utc.strip()
+            normalized = raw_retrieved_at.strip()
             if normalized.endswith("Z"):
                 normalized = normalized[:-1] + "+00:00"
             retrieved = datetime.fromisoformat(normalized)
         except (ValueError, TypeError):
             return False
+        utc_offset = retrieved.utcoffset()
         return (
             retrieved.tzinfo is not None
-            and retrieved.utcoffset() is not None
-            and retrieved.utcoffset().total_seconds() == 0
+            and utc_offset is not None
+            and utc_offset.total_seconds() == 0
         )
 
     def is_active_on(self, trading_date: date) -> bool | None:
@@ -133,7 +135,10 @@ class InstrumentLifecycle:
             return None
         if trading_date < self.listing_date:
             return False
-        normalized = self.retrieved_at_utc.strip()
+        raw_retrieved_at = self.retrieved_at_utc
+        if raw_retrieved_at is None:
+            return None
+        normalized = raw_retrieved_at.strip()
         if normalized.endswith("Z"):
             normalized = normalized[:-1] + "+00:00"
         retrieved = datetime.fromisoformat(normalized)
