@@ -659,9 +659,9 @@ def test_current_bod_cas_status_is_not_market_replay_identity(tmp_path: Path) ->
     mp_b, _, raw_b = _make_fixture(tmp_path, [row], name="bod_missing")
 
     payload_b = json.loads(mp_b.read_text(encoding="utf-8"))
-    payload_b["cas_eligible_at_retrieval"] = None
+    # Keep the historical CAS boolean and effective date identical. Only the
+    # current-BOD status label changes between these two source deliveries.
     payload_b["cas_eligible_status"] = "missing"
-    payload_b["cas_eligible_as_of_date"] = None
     _write_manifest(mp_b, payload_b)
 
     batch_a = normalize_raw_artifact(
