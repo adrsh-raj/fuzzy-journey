@@ -103,6 +103,10 @@ class MissingBarReason(StrEnum):
     DUPLICATE_DELIVERY = "DUPLICATE_DELIVERY"
     ZERO_VOLUME_VALID = "ZERO_VOLUME_VALID"
     UNKNOWN = "UNKNOWN"
+    UNEXPECTED_CANONICAL_BAR = "UNEXPECTED_CANONICAL_BAR"
+    CANONICAL_OBSERVATIONS_OUTSIDE_INSTRUMENT_LIFETIME = (
+        "CANONICAL_OBSERVATIONS_OUTSIDE_INSTRUMENT_LIFETIME"
+    )
 
 
 @dataclass(frozen=True)
@@ -374,12 +378,13 @@ def evaluate_completeness(
     if duplicate_delivery_count:
         reason_counts[MissingBarReason.DUPLICATE_DELIVERY.value] += duplicate_delivery_count
 
-    if (
-        lifecycle is None
-        or not lifecycle.verified
-        or (lifecycle.listing_date is None and lifecycle.delisting_date is None)
-    ):
+    lifecycle_key_matches = lifecycle is not None and lifecycle.instrument_key == instrument_key
+    if lifecycle is None or not lifecycle.verified:
         blocking_reasons.append("INSTRUMENT_LIFECYCLE_UNVERIFIED")
+    elif not lifecycle_key_matches:
+        blocking_reasons.append("LIFECYCLE_INSTRUMENT_KEY_MISMATCH")
+    elif lifecycle.listing_date is None:
+        blocking_reasons.append("LIFECYCLE_BOUNDARY_NOT_ASSESSED")
 
     cal_complete_in_range = False
     if calendar_snapshot is None:
@@ -419,10 +424,55 @@ def evaluate_completeness(
             reason_counts[MissingBarReason.QUARANTINED.value] += day_quarantined_count
 
         day_reasons: list[str] = []
-        active_state = lifecycle.is_active_on(day) if lifecycle is not None else None
+        active_state = (
+            lifecycle.is_active_on(day)
+            if lifecycle is not None and lifecycle_key_matches
+            else None
+        )
+        if active_state is None:
+            unassessed_days.append(day)
+            day_reasons.append(MissingBarReason.UNKNOWN.value)
+            reason_counts[MissingBarReason.UNKNOWN.value] += 1
+            obs_count = len(valid_continuous_by_date.get(day, set()))
+            cas_obs_count = len(valid_cas_by_date.get(day, set()))
+            if obs_count or cas_obs_count:
+                blocking_reasons.append(
+                    f"LIFECYCLE_BOUNDARY_NOT_ASSESSED_WITH_OBSERVATIONS:{day.isoformat()}"
+                )
+            session_rows.append(
+                SessionCompletenessRow(
+                    trading_date=day.isoformat(),
+                    day_type="lifecycle_not_assessed",
+                    schedule_id=None,
+                    schedule_verified=False,
+                    cas_eligibility_status="NOT_ASSESSED",
+                    expected_continuous_bars=0,
+                    observed_valid_continuous_bars=obs_count + cas_obs_count,
+                    zero_volume_valid_bars=zero_vol_by_date.get(day, 0),
+                    missing_expected_bars=0,
+                    provider_no_bar_count=0,
+                    quarantined_count=day_quarantined_count,
+                    acquisition_failed_count=0,
+                    unknown_gap_count=1,
+                    primary_reason_codes=tuple(day_reasons),
+                    missing_timestamps_ist=(),
+                    session_status="NOT_ASSESSED",
+                )
+            )
+            continue
+
         if active_state is False:
             day_reasons.append(MissingBarReason.OUTSIDE_INSTRUMENT_LIFETIME.value)
             obs_count = len(valid_continuous_by_date.get(day, set()))
+            cas_obs_count = len(valid_cas_by_date.get(day, set()))
+            if obs_count or cas_obs_count:
+                reason_counts[
+                    MissingBarReason.CANONICAL_OBSERVATIONS_OUTSIDE_INSTRUMENT_LIFETIME.value
+                ] += obs_count + cas_obs_count
+                blocking_reasons.append(
+                    "CANONICAL_OBSERVATIONS_OUTSIDE_INSTRUMENT_LIFETIME:"
+                    f"{day.isoformat()}:{obs_count + cas_obs_count}"
+                )
             reason_counts[MissingBarReason.OUTSIDE_INSTRUMENT_LIFETIME.value] += 1
             session_rows.append(
                 SessionCompletenessRow(
@@ -489,6 +539,10 @@ def evaluate_completeness(
             historical_cas_eligibility_confirmed=historical_cas_eligibility_confirmed,
         )
         if not resolved.is_trading_day:
+            closed_observations = (
+                len(valid_continuous_by_date.get(day, set()))
+                + len(valid_cas_by_date.get(day, set()))
+            )
             if resolved.day_type == CalendarDayType.PENDING_SESSION.value:
                 unassessed_days.append(day)
                 day_reasons.append(MissingBarReason.SPECIAL_SESSION_RULE.value)
@@ -498,6 +552,13 @@ def evaluate_completeness(
                 day_reasons.append(MissingBarReason.EXCHANGE_CLOSED.value)
                 reason_counts[MissingBarReason.EXCHANGE_CLOSED.value] += 1
                 status = "CLOSED"
+            if closed_observations:
+                day_reasons.append(MissingBarReason.UNEXPECTED_CANONICAL_BAR.value)
+                reason_counts[MissingBarReason.UNEXPECTED_CANONICAL_BAR.value] += closed_observations
+                blocking_reasons.append(
+                    f"CANONICAL_OBSERVATIONS_ON_CLOSED_DATE:{day.isoformat()}:{closed_observations}"
+                )
+                status = "INCOMPLETE"
             session_rows.append(
                 SessionCompletenessRow(
                     trading_date=day.isoformat(),
@@ -535,15 +596,40 @@ def evaluate_completeness(
                 blocking_reasons.append("HISTORICAL_CAS_ELIGIBILITY_NOT_ASSESSED")
 
         expected_slots = resolved.continuous_slots_ist
+        expected_continuous_set = set(expected_slots)
+        expected_cas_set = set(resolved.closing_auction_slots_ist)
         observed_set = valid_continuous_by_date.get(day, set())
+        observed_cas_set = valid_cas_by_date.get(day, set())
+        unexpected_observations = (
+            (observed_set - expected_continuous_set)
+            | (observed_cas_set - expected_cas_set)
+        )
+        if unexpected_observations:
+            reason_counts[MissingBarReason.UNEXPECTED_CANONICAL_BAR.value] += len(
+                unexpected_observations
+            )
+            day_reasons.append(MissingBarReason.UNEXPECTED_CANONICAL_BAR.value)
+            blocking_reasons.append(
+                f"UNEXPECTED_CANONICAL_OBSERVATIONS:{day.isoformat()}:"
+                f"{len(unexpected_observations)}"
+            )
         zv = zero_vol_by_date.get(day, 0)
         if zv:
             day_reasons.append(MissingBarReason.ZERO_VOLUME_VALID.value)
             reason_counts[MissingBarReason.ZERO_VOLUME_VALID.value] += zv
 
-        missing_slots = [slot for slot in expected_slots if slot not in observed_set]
-        expected_count = len(expected_slots)
-        obs_count = len(observed_set & set(expected_slots))
+        missing_continuous_slots = [
+            slot for slot in expected_slots if slot not in observed_set
+        ]
+        missing_cas_slots = [
+            slot for slot in resolved.closing_auction_slots_ist
+            if slot not in observed_cas_set
+        ]
+        missing_slots = [*missing_continuous_slots, *missing_cas_slots]
+        expected_count = len(expected_slots) + len(resolved.closing_auction_slots_ist)
+        obs_count = len(observed_set & expected_continuous_set) + len(
+            observed_cas_set & expected_cas_set
+        )
         total_expected += expected_count
         total_observed += obs_count
         total_zero_vol += zv
@@ -616,15 +702,27 @@ def evaluate_completeness(
         for r in session_rows
         if r.expected_continuous_bars > 0
     )
-    if total_observed == 0 and (
-        (total_expected > 0 and not unassessed_days and not blocking_reasons) or all_expected_no_bar
-    ):
+    if blocking_reasons or unassessed_days:
+        incomplete_prefixes = (
+            "MISSING_EXPECTED_BARS",
+            "ACQUISITION_FAILURES",
+            "QUARANTINED_RECORDS",
+            "CANONICAL_OBSERVATIONS_ON_CLOSED_DATE",
+            "CANONICAL_OBSERVATIONS_OUTSIDE_INSTRUMENT_LIFETIME",
+            "UNEXPECTED_CANONICAL_OBSERVATIONS",
+        )
+        has_confirmed_incompleteness = (
+            total_missing > 0
+            or acq_failed_chunks > 0
+            or total_quarantined > 0
+            or any(
+                reason.startswith(incomplete_prefixes)
+                for reason in blocking_reasons
+            )
+        )
+        final_status = "INCOMPLETE" if has_confirmed_incompleteness else "NOT_ASSESSED"
+    elif total_observed == 0 and total_expected > 0 and all_expected_no_bar:
         final_status = "NO_DATA"
-    elif blocking_reasons or unassessed_days:
-        if total_missing > 0 or acq_failed_chunks > 0:
-            final_status = "INCOMPLETE"
-        else:
-            final_status = "NOT_ASSESSED"
     elif total_expected == 0:
         final_status = "NOT_ASSESSED"
         blocking_reasons.append("NO_EXPECTED_TRADING_SESSIONS_IN_RANGE")
