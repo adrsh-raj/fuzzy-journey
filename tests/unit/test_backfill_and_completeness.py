@@ -718,8 +718,11 @@ def test_no_data_status_does_not_mask_other_blocking_reasons() -> None:
         lifecycle=None,
         chunks=(no_data_chunk,),
     )
-    assert report.final_status == "NOT_ASSESSED"
+    # The verified session was successfully queried and the provider returned no bars.
+    # That is an incomplete acquisition result, even though lifecycle provenance is absent.
+    assert report.final_status == "INCOMPLETE"
     assert "INSTRUMENT_LIFECYCLE_UNVERIFIED" in report.blocking_reasons
+    assert report.missing_expected_bar_count == report.expected_bar_count
 
 
 @pytest.mark.integration
