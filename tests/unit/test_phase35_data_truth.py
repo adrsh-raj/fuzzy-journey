@@ -651,6 +651,7 @@ def test_snapshot_preserves_unassessed_date_ranges_as_strings() -> None:
     assert summaries[0]["unassessed_date_ranges"] == ["2026-12-01..2026-12-07"]
     assert snap.payload["final_gate_status"] == "BLOCKED"
 
+
 @pytest.mark.unit
 def test_current_bod_cas_status_is_not_market_replay_identity(tmp_path: Path) -> None:
     row = ["2026-12-07T09:15:00+05:30", 100.0, 101.0, 99.0, 100.5, 500]
@@ -776,9 +777,7 @@ def test_snapshot_canonical_content_is_independent_of_current_bod_cas_status() -
         interval="5m",
         requested_from_date="2026-12-07",
         requested_to_date="2026-12-07",
-        cohort=[
-            {"instrument_key": KEY_REL, "isin": "INE002A01018", "trading_symbol": "RELIANCE"}
-        ],
+        cohort=[{"instrument_key": KEY_REL, "isin": "INE002A01018", "trading_symbol": "RELIANCE"}],
         raw_artifact_sha256s=("a" * 64,),
         manifest_semantic_sha256s=("b" * 64,),
         candles=(candle,),
@@ -801,4 +800,3 @@ def test_snapshot_canonical_content_is_independent_of_current_bod_cas_status() -
         == missing_snapshot.payload["canonical_content_sha256"]
     )
     assert eligible_snapshot.snapshot_id == missing_snapshot.snapshot_id
-
