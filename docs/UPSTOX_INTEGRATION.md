@@ -8,7 +8,7 @@ Reference documentation:
 - BOD Instruments: <https://upstox.com/developer/api-documentation/instruments/>
 - Closing Auction Session (`cas_eligible` BOD field): <https://upstox.com/developer/api-documentation/announcements/closing-auction-session/>
 - Revised Market Timings (effective `2026-12-07`): <https://upstox.com/announcements/revised-timings/>
-- NSE Circular `NSE/CMTR/77355` (6-Nov-2026): <https://bigul.co/pdf/NSE%20CMTR77355.pdf>
+- NSE Circular `NSE/CMTR/77355` (6-Nov-2026, primary archive zip): <https://nsearchives.nseindia.com/content/circulars/CMTR77355.zip> (`sha256=a14a7c6e32c7d08fd86aa94a96687a9dce1ee118d136c9d1455af0fd0b47bfb4`; inner `CMTR77355.pdf` `sha256=436f67ad210501b2500fee99425bc6c15f88e159bf8591ee88b956c50906a5df`; Annexure B CAS 2.0 FAQ `sha256=b0f9ac15a0c1f0f0f7550e90203d140f276bfd63ee383f4406bb3dd608329aad`)
 - API Usage Policy: <https://upstox.com/developer/api-documentation/api-usage-policy/>
 
 ### 1. Public BOD Instrument Master
@@ -95,7 +95,8 @@ Index mapping: `0=timestamp (ISO 8601)`, `1=open`, `2=high`, `3=low`, `4=close`,
 **Status: `unconfirmed`.** Direct inspection of official Upstox HTML docs on `2027-01-01T17:16:27Z` (see [SOURCE_EVIDENCE_REGISTER.md](SOURCE_EVIDENCE_REGISTER.md)) confirmed:
 
 - **`/v3/historical-candle` (`d4011e3af89f...`):** Explicitly documents `to_date` as **inclusive**, `candle[0]` as **bar start time**, `1 month` max range for 1–15m intervals, Jan 2022+ availability, and `50/s`, `500/min`, `2,000/30 min` rate limits. It contains **zero** mentions of `corporate`, `adjust`, `dividend`, `bonus`, `revise`, `republish`, `ascending`, `descending`, `omit`, `missing`, `empty`, `zero`, or `pagination`.
-- **`/v2/fundamentals/:isin/corporate-actions` (`e782f95109a9...`):** Returns event metadata only (`name`, `expiry_date`, `amount`, `ratio`, `event_details`); contains **zero** mentions of historical-candle adjustment factors or policies.
+- **`/v2/fundamentals/:isin/corporate-actions` (`e782f95109a9...`):** Returns event metadata only (`name`, `expiry_date`, `amount`, `ratio`, `event_details`); contains **zero** mentions of historical-candle adjustment factors or policies. **Live probe (`2027-01-02`):** returned `2026`-only recent events across the 10 watchlist ISINs (e.g., `KOTAKBANK` `1:5` Split `2026-01-14`; omitted `RELIANCE` Oct 2024 `1:1` bonus and `HDFCBANK` Aug 2025 `1:1` bonus) — **not** a complete historical register.
+- **HTTP `Content-Encoding: gzip` handling (Phase 3.5 fix):** Upstox V3 returns `Content-Encoding: gzip` on full 1-month payloads. `UpstoxProvider._request_with_retries()` strips `content-encoding` and `content-length` after streaming decompression so `httpx.Response` never double-decodes plain JSON into `DecodingError`.
 - **BOD `tick_size` (`901dee4f61ef...`):** Described only as *"The minimum price movement of the equity"* with example `5.0` (matching local `NSE_2026-12-31.json.gz` values `1.0`–`500.0`, e.g., `RELIANCE=10.0`, `HDFCBANK=5.0`). No unit (`rupees`/`paise`) is stated, so `tick_size_unit_status` remains `"unconfirmed"` and implicit unit conversion/rounding is refused.
 - Every raw manifest continues to record `corporate_action_adjustment_status: "unconfirmed"`.
 

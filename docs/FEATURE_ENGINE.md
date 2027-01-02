@@ -2,8 +2,8 @@
 
 Phase 3 / 3.1 deterministic, strictly causal, atomic, pure-Python technical feature engine for NSE cash-equity 5-minute canonical candles.
 
-- **Schema version:** `FEATURE_SCHEMA_VERSION = "1.4"` (code-controlled constant)
-- **Engine version:** `FEATURE_ENGINE_VERSION = "1.4"` (code-controlled constant)
+- **Schema version:** `FEATURE_SCHEMA_VERSION = "1.5"` (code-controlled constant)
+- **Engine version:** `FEATURE_ENGINE_VERSION = "1.5"` (code-controlled constant)
 - **Config-hash version:** `CONFIG_HASH_VERSION = "1.1"`
 - **Burn-in policy version:** `BURN_IN_POLICY_VERSION = "1.1"`
 - **Series-digest version:** `SERIES_DIGEST_VERSION = "1.0"`
@@ -135,13 +135,13 @@ $$\alpha = \frac{2}{\text{period} + 1}$$
 ### E. Rolling Volume (`RollingVolumeIndicator`)
 - `volume_sma` (default `20`): mean of current candle plus previous `19` observed candles (first valid at bar 20).
 - `relative_volume` (default `20`): $V_t / \text{mean}(V_{t-20}, \dots, V_{t-1})$ (baseline **excludes** current candle; first valid at bar 21; `None` when baseline mean is `0`).
-- `volume_same_slot_median`: median of observed volumes for the exact same IST `HH:MM` slot from up to `same_slot_volume_lookback` preceding sessions (default 20); default minimum is `same_slot_volume_min_sessions` (10) previous-session observations. Missing slots are skipped, not imputed.
-- `relative_volume_same_slot`: current slot volume divided by `volume_same_slot_median`; both outputs are `None` until the minimum history exists or when the median is zero. The current session's observation is evaluated before it is added to history, so it cannot influence its own baseline.
+- `volume_same_slot_median`: median of observed volumes for the exact same session-regime slot identity `same_slot_identity = "{session_class}:{slot_regime}:{HH:MM}"` (where `slot_regime` is `"special_override"` for special/Muhurat sessions and `"regular"` otherwise, isolating CAS and special sessions from regular continuous slots) from up to `same_slot_volume_lookback` preceding sessions (default 20); default minimum is `same_slot_volume_min_sessions` (10) previous-session observations. Missing slots are skipped, not imputed.
+- `relative_volume_same_slot`: current slot volume divided by `volume_same_slot_median`; both outputs are `None` until the minimum history exists or when the median is zero. `same_slot_sample_count` and `same_slot_diagnostic` (`"OK"`, `"INSUFFICIENT_HISTORY"`, `"ZERO_MEDIAN_BASELINE"`) expose audit diagnostics directly on `FeatureRecord` (`v1.5`). The current session's observation is evaluated before it is added to history, so it cannot influence its own baseline.
 
 ### F. Percentage & Logarithmic Returns (`ReturnsIndicator`)
 For $h \in \{1, 3, 6\}$: `pct = close(t)/close(t-h) - 1`, `log = ln(close(t)/close(t-h))`.
 
-`overnight_gap_return` is emitted on the first observed bar of a new exchange-local date as `open_today / previous_session_close - 1`. It is `None` on other bars and explicitly separates the close-to-open move from within-session returns.
+`overnight_gap_return` is emitted on the first observed bar of a new exchange-local date as `open_today / previous_session_close - 1` **only when `opening_gap` is `False`** (`v1.5`, preventing a missing opening bar from silently bridging an overnight gap into the first intraday interval). It is `None` on other bars and when the opening bar is missing.
 
 ### G. Realized Volatility (`RealizedVolatilityIndicator`)
 Unannualized sample std dev (`ddof=1`) over the latest `20` one-bar log returns (first valid at bar 21; units: dimensionless log-return std dev per observed 5m bar).

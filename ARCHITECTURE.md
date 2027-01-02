@@ -1,6 +1,6 @@
 # Fuzzy Journey — AI-Assisted Equity Trading Intelligence
 
-**Status:** Phases 0, 1, 2, and 3 / 3.1 are merged into `main` (Phase 3 / 3.1 via PR #5, `d82563ad`). The data-truth and integrity remediation tranche is in Draft PR #8 (`fix/e2e-audit-hardening`); it is not merged and remains subject to exact-head CI, independent review, and evidence-dependent gates.  
+**Status:** Phases 0, 1, 2, and 3 / 3.1 are merged into `main` (Phase 3 / 3.1 via PR #5, `d82563ad`). Phase 3.5 (Data Truth Gate) engineering implementation and bounded private acquisition live in Draft PR #8 (`fix/e2e-audit-hardening`, unmerged); `ENGINEERING_IMPLEMENTATION: PASS`, `DATA_TRUTH_GATE: BLOCKED` pending unresolved external evidence (see `docs/PHASE_3_5_CLOSEOUT.md`).  
 **Market:** Indian NSE cash equities  
 **Primary timeframe:** 5-minute bars  
 **Initial mode:** Research, backtesting, and paper trading only  
@@ -245,4 +245,4 @@ If a check cannot be run, report it as NOT RUN; never claim it passed. Do not st
 
 ## 9. Immediate next action
 
-**Phases 0–3.1 are completed and merged into `main` (Phase 3 / 3.1 via PR #5, `d82563ad`). PR #8 contains a separate audit-remediation tranche and remains Draft/unmerged pending exact-head CI, independent review, and resolution or explicit acceptance of evidence-dependent gates.** Do not begin Phase 4 signals, Phase 5 backtesting, ML training, paper trading, human-review workflows, PostgreSQL server deployment, or live order execution without separate explicit owner authorization.
+**Phases 0–3.1 are completed and merged into `main` (Phase 3 / 3.1 via PR #5, `d82563ad`). Draft PR #8 contains the Phase 3.5 Data Truth Gate tranche and remains Draft/unmerged (`DATA_TRUTH_GATE: BLOCKED` pending unresolved external evidence; see `docs/PHASE_3_5_CLOSEOUT.md`).** Do not begin Phase 4 signals, Phase 5 backtesting, ML training, paper trading, human-review workflows, PostgreSQL server deployment, or live order execution without separate explicit owner authorization.
