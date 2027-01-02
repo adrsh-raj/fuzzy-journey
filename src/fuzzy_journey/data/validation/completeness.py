@@ -478,7 +478,11 @@ def evaluate_completeness(
                     schedule_verified=False,
                     cas_eligibility_status="NOT_ASSESSED",
                     expected_continuous_bars=0,
-                    observed_valid_continuous_bars=obs_count + cas_obs_count,
+                    observed_valid_continuous_bars=obs_count,
+                    expected_closing_auction_bars=0,
+                    observed_valid_closing_auction_bars=cas_obs_count,
+                    missing_closing_auction_bars=0,
+                    unexpected_observation_count=0,
                     zero_volume_valid_bars=zero_vol_by_date.get(day, 0),
                     missing_expected_bars=0,
                     provider_no_bar_count=0,
@@ -514,6 +518,10 @@ def evaluate_completeness(
                     cas_eligibility_status="NOT_APPLICABLE",
                     expected_continuous_bars=0,
                     observed_valid_continuous_bars=obs_count,
+                    expected_closing_auction_bars=0,
+                    observed_valid_closing_auction_bars=cas_obs_count,
+                    missing_closing_auction_bars=0,
+                    unexpected_observation_count=obs_count + cas_obs_count,
                     zero_volume_valid_bars=zero_vol_by_date.get(day, 0),
                     missing_expected_bars=0,
                     provider_no_bar_count=0,
@@ -530,8 +538,10 @@ def evaluate_completeness(
         if calendar_snapshot is None:
             unassessed_days.append(day)
             obs_count = len(valid_continuous_by_date.get(day, set()))
+            cas_obs_count = len(valid_cas_by_date.get(day, set()))
             zv = zero_vol_by_date.get(day, 0)
-            total_observed += obs_count
+            total_observed += obs_count + cas_obs_count
+            total_observed_cas += cas_obs_count
             total_zero_vol += zv
             if zv:
                 reason_counts[MissingBarReason.ZERO_VOLUME_VALID.value] += zv
@@ -550,6 +560,10 @@ def evaluate_completeness(
                     cas_eligibility_status="NOT_ASSESSED",
                     expected_continuous_bars=0,
                     observed_valid_continuous_bars=obs_count,
+                    expected_closing_auction_bars=0,
+                    observed_valid_closing_auction_bars=cas_obs_count,
+                    missing_closing_auction_bars=0,
+                    unexpected_observation_count=0,
                     zero_volume_valid_bars=zv,
                     missing_expected_bars=0,
                     provider_no_bar_count=0,
@@ -599,6 +613,10 @@ def evaluate_completeness(
                     cas_eligibility_status=resolved.eligibility_status,
                     expected_continuous_bars=0,
                     observed_valid_continuous_bars=len(valid_continuous_by_date.get(day, set())),
+                    expected_closing_auction_bars=0,
+                    observed_valid_closing_auction_bars=len(valid_cas_by_date.get(day, set())),
+                    missing_closing_auction_bars=0,
+                    unexpected_observation_count=closed_observations,
                     zero_volume_valid_bars=zero_vol_by_date.get(day, 0),
                     missing_expected_bars=0,
                     provider_no_bar_count=0,
