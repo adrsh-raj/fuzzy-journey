@@ -18,6 +18,8 @@ Fail-closed invariants:
 
 from __future__ import annotations
 
+import hashlib
+import itertools
 import json
 import re
 from collections.abc import Mapping, Sequence
@@ -1041,6 +1043,366 @@ class TradingCalendarSnapshot:
                 for d, desc in sorted(self.weekend_holidays)
             ],
             "pending_dates": sorted(d.isoformat() for d in self.pending_dates),
+        }
+
+
+def _collapse_calendar_ranges(days: Sequence[date]) -> tuple[str, ...]:
+    if not days:
+        return ()
+    ordered = sorted(set(days))
+    ranges: list[str] = []
+    start = prev = ordered[0]
+    for day in ordered[1:]:
+        if day == prev + timedelta(days=1):
+            prev = day
+            continue
+        ranges.append(
+            start.isoformat() if start == prev else f"{start.isoformat()}..{prev.isoformat()}"
+        )
+        start = prev = day
+    ranges.append(
+        start.isoformat() if start == prev else f"{start.isoformat()}..{prev.isoformat()}"
+    )
+    return tuple(ranges)
+
+
+class CompositeCalendarResolver:
+    """Deterministic multi-snapshot calendar resolver handling year boundaries & supersession.
+
+    Rules:
+    - Exact duplicate snapshots are deduplicated.
+    - Duplicate ``calendar_version`` strings with differing content are rejected.
+    - Supersession follows explicit ``supersedes_version`` links; cycles or multiple
+      snapshots superseding the same version are rejected.
+    - Any date covered by multiple snapshots without a unique transitive superseding
+      winner raises :class:`CalendarError`.
+    - Dates covered by no snapshot never fall back to an assumed regular weekday; they
+      resolve as unverified ``pending_session`` and fail ``is_complete_for_range()``.
+    """
+
+    def __init__(self, snapshots: Sequence[TradingCalendarSnapshot]) -> None:
+        if not snapshots:
+            raise CalendarError("CompositeCalendarResolver requires at least one snapshot.")
+        by_version: dict[str, TradingCalendarSnapshot] = {}
+        for snap in snapshots:
+            if not isinstance(snap, TradingCalendarSnapshot):
+                raise CalendarError(
+                    "CompositeCalendarResolver accepts TradingCalendarSnapshot instances only."
+                )
+            if snap.exchange != "NSE":
+                raise CalendarError(
+                    f"Calendar snapshot {snap.calendar_version!r} exchange must be 'NSE'."
+                )
+            if snap.segment not in {"NSE_EQ", "Capital Market"}:
+                raise CalendarError(
+                    f"Calendar snapshot {snap.calendar_version!r} has unsupported segment "
+                    f"{snap.segment!r}."
+                )
+            if snap.timezone != DEFAULT_EXCHANGE_TIMEZONE:
+                raise CalendarError(
+                    f"Calendar snapshot {snap.calendar_version!r} timezone must be "
+                    f"{DEFAULT_EXCHANGE_TIMEZONE!r}."
+                )
+            existing = by_version.get(snap.calendar_version)
+            if existing is not None:
+                if existing.to_dict() != snap.to_dict():
+                    raise CalendarError(
+                        f"Conflicting snapshots share calendar_version {snap.calendar_version!r}."
+                    )
+                continue
+            by_version[snap.calendar_version] = snap
+
+        # Build supersession graph and reject ambiguous forks or cycles.
+        supersedes_map: dict[str, str] = {}
+        superseded_by: dict[str, str] = {}
+        for version, snap in by_version.items():
+            target = snap.supersedes_version
+            if target is None:
+                continue
+            if target == version:
+                raise CalendarError(f"Calendar snapshot {version!r} cannot supersede itself.")
+            if target in superseded_by and superseded_by[target] != version:
+                raise CalendarError(
+                    f"Ambiguous supersession: both {superseded_by[target]!r} and {version!r} "
+                    f"claim to supersede {target!r}."
+                )
+            supersedes_map[version] = target
+            superseded_by[target] = version
+
+        for version in by_version:
+            seen: set[str] = set()
+            cur: str | None = version
+            while cur is not None:
+                if cur in seen:
+                    raise CalendarError(
+                        f"Supersession cycle detected involving calendar_version {cur!r}."
+                    )
+                seen.add(cur)
+                cur = supersedes_map.get(cur)
+
+        def _supersedes_transitively(candidate: str, other: str) -> bool:
+            cur = supersedes_map.get(candidate)
+            while cur is not None:
+                if cur == other:
+                    return True
+                cur = supersedes_map.get(cur)
+            return False
+
+        # Validate every boundary-segmented interval for unambiguous winners.
+        ordered_all = sorted(
+            by_version.values(),
+            key=lambda s: (s.coverage_start, s.coverage_end, s.calendar_version),
+        )
+        points = sorted(
+            {p for s in ordered_all for p in (s.coverage_start, s.coverage_end + timedelta(days=1))}
+        )
+        date_segments: list[tuple[date, date, TradingCalendarSnapshot]] = []
+        active_versions: set[str] = set()
+        used_winners_on_overlap: set[str] = set()
+        superseded_set: set[str] = set()
+
+        for start_pt, end_excl in itertools.pairwise(points):
+            seg_end = end_excl - timedelta(days=1)
+            covering = [
+                s for s in ordered_all if s.coverage_start <= start_pt and s.coverage_end >= seg_end
+            ]
+            if not covering:
+                continue
+            if len(covering) == 1:
+                winner = covering[0]
+            else:
+                winners = [
+                    cand
+                    for cand in covering
+                    if all(
+                        cand.calendar_version == other.calendar_version
+                        or _supersedes_transitively(cand.calendar_version, other.calendar_version)
+                        for other in covering
+                    )
+                ]
+                if len(winners) != 1:
+                    names = ", ".join(sorted(s.calendar_version for s in covering))
+                    raise CalendarError(
+                        "Ambiguous overlapping calendar snapshots covering "
+                        f"{start_pt.isoformat()}..{seg_end.isoformat()}: {names}."
+                    )
+                winner = winners[0]
+                used_winners_on_overlap.add(winner.calendar_version)
+                for other in covering:
+                    if other.calendar_version != winner.calendar_version:
+                        superseded_set.add(other.calendar_version)
+            active_versions.add(winner.calendar_version)
+            if (
+                date_segments
+                and date_segments[-1][2].calendar_version == winner.calendar_version
+                and date_segments[-1][1] + timedelta(days=1) == start_pt
+            ):
+                prev_start, _, prev_snap = date_segments[-1]
+                date_segments[-1] = (prev_start, seg_end, prev_snap)
+            else:
+                date_segments.append((start_pt, seg_end, winner))
+
+        self._segments: tuple[tuple[date, date, TradingCalendarSnapshot], ...] = tuple(
+            date_segments
+        )
+        self.all_snapshots: tuple[TradingCalendarSnapshot, ...] = tuple(ordered_all)
+        self.active_snapshots: tuple[TradingCalendarSnapshot, ...] = tuple(
+            s for s in ordered_all if s.calendar_version in active_versions
+        )
+        self.superseded_versions: tuple[str, ...] = tuple(sorted(superseded_set))
+        self.supersession_links: Mapping[str, str] = MappingProxyType(
+            {
+                ver: supersedes_map[ver]
+                for ver in sorted(supersedes_map)
+                if supersedes_map[ver] in by_version
+            }
+        )
+        self.coverage_start: date = self._segments[0][0]
+        self.coverage_end: date = self._segments[-1][1]
+
+        if len(self.active_snapshots) == 1:
+            only = self.active_snapshots[0]
+            self.calendar_version: str = only.calendar_version
+            self.snapshot_id: str = only.snapshot_id
+        else:
+            self.calendar_version = "composite:" + "+".join(
+                s.calendar_version for s in self.active_snapshots
+            )
+            identity_payload = json.dumps(
+                [
+                    {
+                        "calendar_version": s.calendar_version,
+                        "coverage_end": s.coverage_end.isoformat(),
+                        "coverage_start": s.coverage_start.isoformat(),
+                        "snapshot_id": s.snapshot_id,
+                    }
+                    for s in self.active_snapshots
+                ],
+                sort_keys=True,
+                separators=(",", ":"),
+            ).encode("utf-8")
+            self.snapshot_id = f"composite_{hashlib.sha256(identity_payload).hexdigest()[:16]}"
+
+        source_by_key: dict[tuple[str, str | None], CalendarSourceRef] = {}
+        for snap in self.active_snapshots:
+            for src in snap.sources:
+                source_by_key[(src.source_id, src.sha256)] = src
+        self.sources: tuple[CalendarSourceRef, ...] = tuple(
+            source_by_key[k] for k in sorted(source_by_key)
+        )
+        pending: set[date] = set()
+        for seg_start, seg_end, snap in self._segments:
+            for p_day in snap.pending_dates:
+                if seg_start <= p_day <= seg_end:
+                    pending.add(p_day)
+        self.pending_dates: frozenset[date] = frozenset(pending)
+        self.calendar_complete: bool = self.is_complete_for_range(
+            self.coverage_start, self.coverage_end
+        )[0]
+
+    def _segment_for_date(self, trading_date: date) -> TradingCalendarSnapshot | None:
+        for seg_start, seg_end, snap in self._segments:
+            if seg_start <= trading_date <= seg_end:
+                return snap
+        return None
+
+    def is_complete_for_range(self, start: date, end: date) -> tuple[bool, str]:
+        """Verify complete, unambiguous, verified calendar coverage for ``[start, end]``."""
+        if end < start:
+            return False, "INVALID_RANGE"
+        issues: list[str] = []
+        missing_days: list[date] = []
+        covered_runs: list[tuple[date, date, TradingCalendarSnapshot]] = []
+
+        cursor = start
+        while cursor <= end:
+            snap = self._segment_for_date(cursor)
+            if snap is None:
+                missing_days.append(cursor)
+                cursor += timedelta(days=1)
+                continue
+            seg_end = min(
+                end,
+                next(s_end for s_start, s_end, s in self._segments if s_start <= cursor <= s_end),
+            )
+            covered_runs.append((cursor, seg_end, snap))
+            cursor = seg_end + timedelta(days=1)
+
+        if missing_days:
+            missing_ranges = ",".join(_collapse_calendar_ranges(missing_days))
+            issues.append(f"MISSING_CALENDAR_COVERAGE({missing_ranges})")
+
+        for run_start, run_end, snap in covered_runs:
+            ok, reason = snap.is_complete_for_range(run_start, run_end)
+            if not ok:
+                issues.append(f"{snap.calendar_version}:{reason}")
+            unverified_windows = sorted(
+                w.schedule_id
+                for w in snap.schedule_windows
+                if not w.is_verified
+                and w.effective_from <= run_end
+                and (w.effective_to is None or w.effective_to >= run_start)
+            )
+            if unverified_windows:
+                issues.append(
+                    f"{snap.calendar_version}:UNVERIFIED_SCHEDULE_WINDOWS("
+                    f"{','.join(unverified_windows)})"
+                )
+
+        if issues:
+            return False, "; ".join(dict.fromkeys(issues))
+        return True, "VERIFIED_COMPLETE"
+
+    def resolve_day(
+        self,
+        trading_date: date,
+        *,
+        cas_eligible: bool | None = None,
+        cas_eligible_as_of_date: date | None = None,
+        historical_cas_eligibility_confirmed: bool = False,
+    ) -> ResolvedCalendarDay:
+        """Resolve one date using the unique active snapshot covering it."""
+        snap = self._segment_for_date(trading_date)
+        if snap is None:
+            return ResolvedCalendarDay(
+                trading_date=trading_date,
+                day_type=CalendarDayType.PENDING_SESSION.value,
+                is_trading_day=False,
+                is_verified=False,
+                reason="No calendar snapshot covers this date.",
+                schedule=None,
+                eligibility_status="NOT_ASSESSED",
+                continuous_slots_ist=(),
+                closing_auction_slots_ist=(),
+                source_refs=(),
+            )
+        return snap.resolve_day(
+            trading_date,
+            cas_eligible=cas_eligible,
+            cas_eligible_as_of_date=cas_eligible_as_of_date,
+            historical_cas_eligibility_confirmed=historical_cas_eligibility_confirmed,
+        )
+
+    def to_exchange_calendar(self) -> ExchangeCalendar:
+        """Merge active day rules into a legacy ``ExchangeCalendar`` (never marks complete
+        unless the full composite range is verified complete)."""
+        holidays: set[date] = set(self.pending_dates)
+        specials: dict[date, tuple[time, time]] = {}
+        for seg_start, seg_end, snap in self._segments:
+            for day, rule in snap.day_rules.items():
+                if not (seg_start <= day <= seg_end):
+                    continue
+                if not rule.is_trading_day:
+                    holidays.add(day)
+                elif (
+                    rule.day_type
+                    in {
+                        CalendarDayType.SPECIAL_SESSION.value,
+                        CalendarDayType.MUHURAT_SESSION.value,
+                        CalendarDayType.SHORTENED_SESSION.value,
+                        CalendarDayType.TIMING_CHANGE.value,
+                    }
+                    and rule.continuous_start is not None
+                    and rule.continuous_end is not None
+                ):
+                    if (
+                        rule.cas_continuous_start is not None
+                        and rule.cas_continuous_end is not None
+                    ):
+                        specials[day] = (
+                            max(rule.continuous_start, rule.cas_continuous_start),
+                            min(rule.continuous_end, rule.cas_continuous_end),
+                        )
+                    else:
+                        specials[day] = (rule.continuous_start, rule.continuous_end)
+        return ExchangeCalendar(
+            holidays=frozenset(holidays),
+            known_trading_dates=None,
+            special_sessions=specials,
+            calendar_complete=self.calendar_complete,
+        )
+
+    def to_dict(self) -> dict[str, object]:
+        """Serialize deterministic composite coverage & supersession metadata."""
+        return {
+            "calendar_version": self.calendar_version,
+            "snapshot_id": self.snapshot_id,
+            "coverage_start": self.coverage_start.isoformat(),
+            "coverage_end": self.coverage_end.isoformat(),
+            "calendar_complete": self.calendar_complete,
+            "active_versions": [s.calendar_version for s in self.active_snapshots],
+            "superseded_versions": list(self.superseded_versions),
+            "supersession_links": dict(self.supersession_links),
+            "pending_dates": sorted(d.isoformat() for d in self.pending_dates),
+            "segments": [
+                {
+                    "start": seg_start.isoformat(),
+                    "end": seg_end.isoformat(),
+                    "calendar_version": snap.calendar_version,
+                    "snapshot_id": snap.snapshot_id,
+                }
+                for seg_start, seg_end, snap in self._segments
+            ],
         }
 
 

@@ -1,5 +1,11 @@
 """NSE cash-equity instrument master parsing, watchlist loading, and resolution."""
 
+from fuzzy_journey.data.instruments.lifecycle import (
+    LIFECYCLE_REGISTRY_SCHEMA_VERSION,
+    LifecycleEvidenceError,
+    bind_lifecycles_to_cohort,
+    load_lifecycle_registry,
+)
 from fuzzy_journey.data.instruments.master import (
     NSE_EQ_INSTRUMENT_KEY_PATTERN,
     InstrumentResolutionError,
@@ -14,9 +20,13 @@ from fuzzy_journey.data.instruments.master import (
 )
 
 __all__ = [
+    "LIFECYCLE_REGISTRY_SCHEMA_VERSION",
     "NSE_EQ_INSTRUMENT_KEY_PATTERN",
     "InstrumentResolutionError",
+    "LifecycleEvidenceError",
     "WatchlistError",
+    "bind_lifecycles_to_cohort",
+    "load_lifecycle_registry",
     "load_watchlist",
     "parse_instrument_master",
     "require_verified_tick_size_unit",

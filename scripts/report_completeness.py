@@ -15,6 +15,7 @@ from fuzzy_journey.data.models import InstrumentIdentityChange, InstrumentLifecy
 from fuzzy_journey.data.storage import SQLiteCanonicalStore
 from fuzzy_journey.data.validation import (
     CalendarError,
+    CompositeCalendarResolver,
     evaluate_completeness,
     load_calendar_snapshot,
     write_completeness_report,
@@ -141,8 +142,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--calendar-snapshot",
         type=Path,
-        default=None,
-        help="Optional versioned TradingCalendarSnapshot JSON path",
+        action="append",
+        default=[],
+        help="Optional versioned TradingCalendarSnapshot JSON path (repeatable for multi-year)",
     )
     parser.add_argument(
         "--lifecycle-json",
@@ -169,9 +171,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     try:
+        calendar_paths: list[Path] = list(args.calendar_snapshot)
         snapshot = (
-            load_calendar_snapshot(args.calendar_snapshot)
-            if args.calendar_snapshot is not None
+            CompositeCalendarResolver([load_calendar_snapshot(p) for p in calendar_paths])
+            if calendar_paths
             else None
         )
         lifecycle = (

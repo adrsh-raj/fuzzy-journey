@@ -38,7 +38,8 @@ from fuzzy_journey.data.canonical.models import CanonicalCandle, QuarantineRecor
 from fuzzy_journey.data.models import InstrumentLifecycle
 from fuzzy_journey.data.validation.calendar import (
     CalendarDayType,
-    TradingCalendarSnapshot,
+    CalendarSourceRef,
+    ResolvedCalendarDay,
 )
 from fuzzy_journey.data.validation.candles import DEFAULT_EXCHANGE_TIMEZONE
 from fuzzy_journey.data.validation.schedules import (
@@ -47,6 +48,27 @@ from fuzzy_journey.data.validation.schedules import (
     SESSION_CLASS_UNCLASSIFIED_EXTENDED,
     SESSION_CLASSIFICATION_VERSION,
 )
+
+
+class CalendarView(Protocol):
+    """Structural interface satisfied by single and composite calendar snapshots."""
+
+    @property
+    def calendar_version(self) -> str: ...
+    @property
+    def snapshot_id(self) -> str: ...
+    @property
+    def sources(self) -> tuple[CalendarSourceRef, ...]: ...
+    def is_complete_for_range(self, start: date, end: date) -> tuple[bool, str]: ...
+    def resolve_day(
+        self,
+        trading_date: date,
+        *,
+        cas_eligible: bool | None = None,
+        cas_eligible_as_of_date: date | None = None,
+        historical_cas_eligibility_confirmed: bool = False,
+    ) -> ResolvedCalendarDay: ...
+
 
 COMPLETENESS_REPORT_SCHEMA_VERSION = "1.1"
 _FAILED_CHUNK_STATUSES = frozenset({"FAILED_RETRYABLE", "FAILED_PERMANENT"})
@@ -336,7 +358,7 @@ def evaluate_completeness(
     from_date: date,
     to_date: date,
     candles: Sequence[CanonicalCandle],
-    calendar_snapshot: TradingCalendarSnapshot | None = None,
+    calendar_snapshot: CalendarView | None = None,
     lifecycle: InstrumentLifecycle | None = None,
     quarantine_records: Sequence[QuarantineRecord] = (),
     chunks: Sequence[ChunkStateView] = (),
@@ -638,6 +660,12 @@ def evaluate_completeness(
             reason_counts[MissingBarReason.UNKNOWN.value] += 1
             obs_continuous = len(valid_continuous_by_date.get(day, set()))
             obs_cas = len(valid_cas_by_date.get(day, set()))
+            zv = zero_vol_by_date.get(day, 0)
+            total_observed += obs_continuous + obs_cas
+            total_observed_cas += obs_cas
+            total_zero_vol += zv
+            if zv:
+                reason_counts[MissingBarReason.ZERO_VOLUME_VALID.value] += zv
             session_rows.append(
                 SessionCompletenessRow(
                     trading_date=day.isoformat(),
@@ -654,7 +682,7 @@ def evaluate_completeness(
                     unassessed_cas_observation_count=(
                         obs_cas + len(unclassified_extended_by_date.get(day, set()))
                     ),
-                    zero_volume_valid_bars=zero_vol_by_date.get(day, 0),
+                    zero_volume_valid_bars=zv,
                     missing_expected_bars=0,
                     provider_no_bar_count=0,
                     quarantined_count=day_quarantined_count,
