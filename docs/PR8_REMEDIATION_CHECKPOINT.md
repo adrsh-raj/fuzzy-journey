@@ -67,10 +67,10 @@
 | Stage | Scope | Status |
 |---|---|---|
 | 0 | Reconfirm current PR head, branch and CI; preserve Draft/unmerged state | VERIFIED COMPLETE at baseline |
-| 1 | Add adversarial regression fixtures for contradictory/closed/out-of-lifetime/unexpected bars and status precedence | NOT STARTED |
+| 1 | Add adversarial regression fixtures for contradictory/closed/out-of-lifetime/unexpected bars and status precedence | TESTS COMMITTED — expected to fail until implementation lands |
 | 2 | Fix lifecycle identity, evidence coverage and temporal unknowns | NOT STARTED |
 | 3 | Fix completeness classification, observation accounting and status precedence | NOT STARTED |
-| 4 | Fix calendar source coverage, schedule-window validation and actual schedule resolution | NOT STARTED |
+| 4 | Fix calendar source coverage, schedule-window validation and actual schedule resolution | REGRESSION TESTS ADDED — implementation pending |
 | 5 | Add lifecycle JSON CLI support; fix standalone CSV output and report metadata names | NOT STARTED |
 | 6 | Add CAS expected/observed/missing slot coverage and tests | NOT STARTED |
 | 7 | Run full local checks, build isolated wheel, run exact-head GitHub CI | NOT STARTED |
@@ -111,6 +111,10 @@ Never report an unrun test as passed. Never weaken or delete a test to achieve a
 ## Latest progress
 
 - Baseline code reviewed at PR head `2caa263408deb02378aef5be240c1496b7b38e7e`.
+- Checkpoint document created in commit `b76ded1e35d9bfe6c3d86ded6cad6b1ec4da28aa`.
+- Regression tests added in commits `d584439e1ea06e223e9dd3bbc33de964ae3ad1ca` (completeness contradictions/lifecycle/status) and `fec9d56073ac2cb0dceb179ba54a6e05c9f1867d` (calendar source coverage/schedule-window metadata).
+- The new regression tests are intentionally red against the baseline and must be turned green by the next implementation stages.
 - Verified baseline CI run `53248541190`: Ruff, formatting, MyPy, 288 pytest tests and isolated wheel import all passed.
 - No remediation code changes have been made yet at the time this checkpoint was created.
-- Next action: implement Stage 1 tests, then resolve the findings in Stages 2–6. Update this checkpoint after each stage with the resulting commit SHA and test evidence.
+- Current PR head after test commits: `fec9d56073ac2cb0dceb179ba54a6e05c9f1867d`.
+- Next action: implement lifecycle and completeness protections, then calendar source/window validation and lifecycle CLI/CAS reporting. Run CI after each coherent batch and update this file with the resulting exact SHA.
