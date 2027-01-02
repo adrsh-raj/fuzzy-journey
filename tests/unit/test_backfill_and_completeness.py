@@ -398,6 +398,7 @@ def test_completeness_strict_seven_point_gate_and_taxonomy(tmp_path: Path) -> No
     assert ok_report.zero_volume_valid_bar_count == 1
     assert ok_report.missing_expected_bar_count == 0
     assert ok_report.completeness_ratio == 1.0
+    assert json_path is not None
     assert ok_report.reason_counts[MissingBarReason.EXCHANGE_CLOSED.value] == 1
     assert ok_report.reason_counts[MissingBarReason.ZERO_VOLUME_VALID.value] == 1
     assert ok_report.reason_counts[MissingBarReason.DUPLICATE_DELIVERY.value] == 1
