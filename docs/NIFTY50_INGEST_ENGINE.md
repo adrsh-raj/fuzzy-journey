@@ -11,7 +11,8 @@ Scope: Point-in-time **NIFTY 50 equity constituents** (every stock active in NIF
 
 ## New Versioned Private Data Paths (gitignored)
 
-- Canonical DB (schema `2.0`): `<data_dir>/canonical/nifty50_canonical_v1.sqlite3`
+- Canonical DB v1 (immutable historical archive): `<data_dir>/canonical/nifty50_canonical_v1.sqlite3`
+- Canonical DB v2 (active; 24 DR split-session index bars reclassified + 5 quarantine provenance paths linked): `<data_dir>/canonical/nifty50_canonical_v2.sqlite3`
 - Historical backfill journal: `<data_dir>/canonical/nifty50_backfill_state.sqlite3`
 - Daily incremental state journal: `<data_dir>/canonical/nifty50_daily_state.sqlite3`
 - Daily run manifests + `.sha256` sidecars: `<data_dir>/manifests/daily_runs/`

@@ -437,3 +437,59 @@ def test_auth_401_403_429_5xx_malformed_lock_and_secret_redaction(tmp_path: Path
     assert r_mix.failed_permanent == 1  # ADANIENT malformed payload isolated!
     assert r_mix.exit_code == 1
     assert 1.0 in sleeps  # Honored Retry-After: 1!
+
+
+def test_quarantine_records_persist_raw_and_manifest_paths(tmp_path: Path) -> None:
+    from fuzzy_journey.data.canonical.nifty50_normalizer import normalize_raw_v2
+
+    bad_payload = json.dumps(
+        {
+            "status": "success",
+            "data": {
+                "candles": [
+                    ["2024-06-25T09:15:00+05:30", 835.6, 843.8, 837.4, 843.8, 1801440, 0],
+                ]
+            },
+        }
+    ).encode("utf-8")
+    norm = normalize_raw_v2(
+        bad_payload,
+        instrument_kind="EQUITY",
+        instrument_key="NSE_EQ|INE040A01034",
+        trading_symbol="HDFCBANK",
+        provider="upstox",
+        interval="5m",
+        from_date=date(2024, 6, 1),
+        to_date=date(2024, 6, 30),
+        ingested_at_utc="2027-01-02T00:00:00+00:00",
+        calendar=_load_cal(),
+    )
+    assert len(norm.quarantine) == 1
+    canon_db = tmp_path / "canon_v2.sqlite3"
+    with Nifty50CanonicalStore(canon_db) as cstore:
+        cstore.ingest_candles(
+            run_id="qtest-1",
+            candles=norm.accepted,
+            quarantine_records=norm.quarantine,
+            raw_payload_by_index=norm.raw_payload_by_index,
+            instrument_kind="EQUITY",
+            provider="upstox",
+            instrument_key="NSE_EQ|INE040A01034",
+            trading_symbol="HDFCBANK",
+            interval="5m",
+            from_date="2024-06-01",
+            to_date="2024-06-30",
+            raw_file_path="raw/upstox/historical/sample.json",
+            manifest_file_path="manifests/sample.json",
+            source_raw_sha256=norm.raw_sha256,
+            retrieved_at_utc="2027-01-02T00:00:00+00:00",
+            ingested_at_utc="2027-01-02T00:00:00+00:00",
+            total_input_records=norm.total_input_records,
+        )
+    conn = sqlite3.connect(canon_db)
+    row = conn.execute(
+        "SELECT source_raw_file_path, source_manifest_file_path, source_raw_sha256 "
+        "FROM quarantine_records_v2"
+    ).fetchone()
+    conn.close()
+    assert row == ("raw/upstox/historical/sample.json", "manifests/sample.json", norm.raw_sha256)

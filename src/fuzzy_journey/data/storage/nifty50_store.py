@@ -800,8 +800,8 @@ class Nifty50CanonicalStore:
                         json.dumps(list(q.validation_messages)),
                         q.raw_payload_json,
                         q.ingested_at_utc,
-                        q.source_raw_file_path,
-                        q.source_manifest_file_path,
+                        q.source_raw_file_path or raw_file_path,
+                        q.source_manifest_file_path or manifest_file_path,
                     ),
                 )
 

@@ -69,17 +69,23 @@ jobs:
               "fuzzy_journey.data",
               "fuzzy_journey.data.models",
               "fuzzy_journey.data.instruments",
+              "fuzzy_journey.data.instruments.index_master",
+              "fuzzy_journey.data.universes",
+              "fuzzy_journey.data.universes.nifty50",
               "fuzzy_journey.data.providers",
               "fuzzy_journey.data.validation",
               "fuzzy_journey.data.validation.calendar",
               "fuzzy_journey.data.validation.completeness",
               "fuzzy_journey.data.ingestion",
               "fuzzy_journey.data.ingestion.backfill",
+              "fuzzy_journey.data.ingestion.daily",
               "fuzzy_journey.data.corporate_actions",
               "fuzzy_journey.data.corporate_actions.models",
               "fuzzy_journey.data.corporate_actions.adjustments",
               "fuzzy_journey.data.canonical",
+              "fuzzy_journey.data.canonical.nifty50_normalizer",
               "fuzzy_journey.data.storage",
+              "fuzzy_journey.data.storage.nifty50_store",
               "fuzzy_journey.features",
               "fuzzy_journey.features.config",
               "fuzzy_journey.features.models",
@@ -100,5 +106,5 @@ jobs:
               "fuzzy_journey.reporting",
           ):
               importlib.import_module(name)
-          print("All 34 packaged modules imported successfully from built wheel.")
+          print("All 40 packaged modules imported successfully from built wheel.")
           '

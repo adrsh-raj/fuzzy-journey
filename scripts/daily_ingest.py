@@ -147,7 +147,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     canonical_db = (
         args.canonical_db
         if args.canonical_db is not None
-        else (data_dir / "canonical" / "nifty50_canonical_v1.sqlite3")
+        else (data_dir / "canonical" / "nifty50_canonical_v2.sqlite3")
     )
 
     if args.status:
