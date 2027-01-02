@@ -721,19 +721,16 @@ def test_snapshot_distinguishes_bod_metadata_revisions_from_market_revisions() -
         ingested_at_utc="2027-01-02T00:01:00+00:00",
     )
 
-    kwargs = {
-        "provider": "upstox",
-        "endpoint_identifier": ENDPOINT,
-        "interval": "5m",
-        "requested_from_date": "2022-01-01",
-        "requested_to_date": "2027-01-01",
-        "cohort": [],
-        "raw_artifact_sha256s": (),
-        "manifest_semantic_sha256s": (),
-        "candles": (),
-    }
     metadata_snapshot = build_dataset_snapshot(
-        **kwargs,
+        provider="upstox",
+        endpoint_identifier=ENDPOINT,
+        interval="5m",
+        requested_from_date="2022-01-01",
+        requested_to_date="2027-01-01",
+        cohort=(),
+        raw_artifact_sha256s=(),
+        manifest_semantic_sha256s=(),
+        candles=(),
         revisions=(base,),
     )
     assert metadata_snapshot.payload["observation_revisions_count"] == 1
@@ -747,7 +744,15 @@ def test_snapshot_distinguishes_bod_metadata_revisions_from_market_revisions() -
     )
 
     market_snapshot = build_dataset_snapshot(
-        **kwargs,
+        provider="upstox",
+        endpoint_identifier=ENDPOINT,
+        interval="5m",
+        requested_from_date="2022-01-01",
+        requested_to_date="2027-01-01",
+        cohort=(),
+        raw_artifact_sha256s=(),
+        manifest_semantic_sha256s=(),
+        candles=(),
         revisions=(replace(base, changed_fields=("close",)),),
     )
     assert market_snapshot.payload["observation_revisions_count"] == 1
@@ -765,18 +770,32 @@ def test_snapshot_canonical_content_is_independent_of_current_bod_cas_status() -
         cas_status="eligible",
     )
     delivery_variant = replace(candle, cas_eligible_status="missing")
-    kwargs = {
-        "provider": "upstox",
-        "endpoint_identifier": ENDPOINT,
-        "interval": "5m",
-        "requested_from_date": "2026-12-07",
-        "requested_to_date": "2026-12-07",
-        "cohort": [{"instrument_key": KEY_REL, "isin": "INE002A01018", "trading_symbol": "RELIANCE"}],
-        "raw_artifact_sha256s": ("a" * 64,),
-        "manifest_semantic_sha256s": ("b" * 64,),
-    }
-    eligible_snapshot = build_dataset_snapshot(**kwargs, candles=(candle,))
-    missing_snapshot = build_dataset_snapshot(**kwargs, candles=(delivery_variant,))
+    eligible_snapshot = build_dataset_snapshot(
+        provider="upstox",
+        endpoint_identifier=ENDPOINT,
+        interval="5m",
+        requested_from_date="2026-12-07",
+        requested_to_date="2026-12-07",
+        cohort=[
+            {"instrument_key": KEY_REL, "isin": "INE002A01018", "trading_symbol": "RELIANCE"}
+        ],
+        raw_artifact_sha256s=("a" * 64,),
+        manifest_semantic_sha256s=("b" * 64,),
+        candles=(candle,),
+    )
+    missing_snapshot = build_dataset_snapshot(
+        provider="upstox",
+        endpoint_identifier=ENDPOINT,
+        interval="5m",
+        requested_from_date="2026-12-07",
+        requested_to_date="2026-12-07",
+        cohort=[
+            {"instrument_key": KEY_REL, "isin": "INE002A01018", "trading_symbol": "RELIANCE"}
+        ],
+        raw_artifact_sha256s=("a" * 64,),
+        manifest_semantic_sha256s=("b" * 64,),
+        candles=(delivery_variant,),
+    )
     assert (
         eligible_snapshot.payload["canonical_content_sha256"]
         == missing_snapshot.payload["canonical_content_sha256"]
