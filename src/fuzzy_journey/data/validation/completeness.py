@@ -379,7 +379,7 @@ def evaluate_completeness(
         reason_counts[MissingBarReason.DUPLICATE_DELIVERY.value] += duplicate_delivery_count
 
     lifecycle_key_matches = lifecycle is not None and lifecycle.instrument_key == instrument_key
-    if lifecycle is None or not lifecycle.verified:
+    if lifecycle is None or not lifecycle.has_verified_provenance:
         blocking_reasons.append("INSTRUMENT_LIFECYCLE_UNVERIFIED")
     elif not lifecycle_key_matches:
         blocking_reasons.append("LIFECYCLE_INSTRUMENT_KEY_MISMATCH")
