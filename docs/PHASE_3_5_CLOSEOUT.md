@@ -1,9 +1,10 @@
-# Phase 3.5 Closeout Report — Data Truth Gate
+# Phase 3.5 Closeout Report — Data Truth Gate (Reconciled on `02732ef` + `0992eea`)
 
 - **Milestone:** Phase 3.5 — Data Truth Gate Before Any Backtesting ([Issue #7](https://github.com/adrsh-raj/fuzzy-journey/issues/7))
 - **PR:** [#8 — fix/e2e-audit-hardening](https://github.com/adrsh-raj/fuzzy-journey/pull/8) (open, **Draft**, **unmerged**)
 - **Date (UTC):** `2027-01-02`
-- **Authorization:** Founder authorized Phase 3.5 implementation, primary-source evidence collection, and bounded read-only private historical acquisition for the configured 10-symbol watchlist (`2022-01-01..2027-01-01`). **No Phase 4+, signals, backtesting, ML/DL/RL, paper/live trading, broker orders, or PR merge authorized.**
+- **Reconciled From:** Remote PR HEAD `02732efc0da1e5d1624253b473f44cdec722e22d` (CI run [53261884441](https://github.com/adrsh-raj/fuzzy-journey/actions/runs/53261884441), `309 passed`). Earlier references to `79ca494f4a88299332dab8f14a89f1e4c86c540b`, `306 passed`, and snapshots `v1`/`v2` are **historical only**.
+- **Code Commit:** `0992eea6f1c63a153712c6ff7ad0e26a1df2555a` (`11` files, `+2290/-70`).
 
 ## 1. Overall Verdict (Partial-Close Rule)
 
@@ -13,81 +14,86 @@
 
 Issue #7 MUST remain open and PR #8 MUST remain Draft/unmerged until the external evidence blockers in Section 7 are resolved or formally waived by the founder.
 
-## 2. Work Package & Findings Matrix (F5–F12)
+## 2. Work Package & Findings Matrix (F5–F12 + Reconciliation A–H)
 
-| Finding / WP | Implementation Status | Empirical / Test Evidence | Remaining External Blocker |
-|---|---|---|---|
-| **F5 / WP A** — Replay identity, provenance & revisions | **PASS** | `canonical_observations` tracks `delivery_classification` (`initial_delivery` / `identical_delivery`), `from_date`, `to_date`; append-only `observation_revisions` table + triggers link changed vendor values to prior `canonical_candle_id`/`sha256`/`index`. `NON_EXCHANGE_SOURCE_OFFSET` excluded from `replay_equivalence_map()`. Live `--refetch-completed` on `RELIANCE`/`INFY` `2026-12` returned `IDENTICAL_DELIVERY`. 2-day cross-delivery replay (`2026-12-31` vs `2027-01-02`) raised `1,176` metadata-only `cas_eligible_status` revisions (`588`×2), **0** OHLCV revisions. | None for engineering; `1,176` legacy metadata revisions stay explicitly audited. |
-| **F6 / WP B** — Retrieval watermark end-to-end | **PASS** | Fixed naive `SourceManifestRef.retrieved_at_utc` bug in `normalizer.py`, naive clock check in `upstox.py`, naive watermark check in `pipeline.py`. Strict `bar_end_utc <= retrieved_at_utc` tested at `-1µs`, `==`, `+1µs`, offset-equivalent, mixed batch, and direct bypasses. | None. |
-| **F7 / WP C** — Corporate actions & price basis | **PASS (code) / BLOCKED (official docs & full action register)** | Official Upstox V3 docs (`d4011e3af89f...`) remain silent (`0` mentions of adjustments). Live Upstox `/v2/fundamentals/{isin}/corporate-actions` returned `2026`-only recent events (not 2022–2026 history). Live 5m V3 event-window checks show empirical back-adjustment for **splits** (`KOTAKBANK` `5:1` `2026-01-14`) and **bonuses** (`RELIANCE` `1:1` `2024-10-28`, `HDFCBANK` `1:1` `2025-08-26`). **Do NOT double-adjust Upstox V3 candles.** | Official provider adjustment documentation, dividends/mergers/demergers methodology (`RELIANCE`/Jio `2023-07-20`, `HDFCBANK`/`HDFC` `2023-07-01`), and retrospective revision timing remain unconfirmed → `provider_price_basis_status="UNCONFIRMED"`. |
-| **F8 / WP D** — Overnight vs intraday risk | **PASS** | Separate `overnight_gap_return`, `intraday_bar_log_return`, `atr_intraday`, `realized_volatility_intraday`, `volatility_regime_intraday` (`v1.5`). Added `and not opening_gap` guard so a missing opening bar never bridges an overnight gap. Verified across `84,563` real `RELIANCE` pre-CAS bars. | None. |
-| **F9 / WP E** — Same-slot relative volume | **PASS** | Keyed by `session_class:slot_regime:HH:MM` (isolates `special_override` & CAS from regular continuous slots); exposes `same_slot_sample_count`, `same_slot_identity`, `same_slot_diagnostic` (`OK` / `INSUFFICIENT_HISTORY` / `ZERO_MEDIAN_BASELINE`). Verified live on `RELIANCE` (`2024-11-01` Muhurat `18:00` isolated with `n=0`). | None. |
-| **F10 / WP F** — Versioned NSE calendars & CAS 2.0 | **PASS (code) / BLOCKED (complete coverage)** | Archived & SHA-256 verified primary `NSE/CMTR/77355.zip` (inner `CMTR77355.pdf` + `Annexure A` + `Annexure B` CAS 2.0 FAQ), `CMTR73362`, `CMTR74466.zip`, `CMTR76170`, `CMTR76963.zip`, plus 2022–2025 holiday/Muhurat/Budget/election PDFs. Added `configs/calendars/nse_eq_calendar_{2022,2023,2024,2025}_v1_partial.json` and `nse_eq_calendar_2026_v2.json`. | All snapshots intentionally remain `calendar_complete: false` pending exhaustive annual circular sweeps, direct archival of ad-hoc 2024 PDFs (Jan 22 closure, Jan 20/Mar 2/May 18 DR Saturday sessions, Nov 20 election closure), historical per-date CAS eligibility archive, and future `2027-10-29` Muhurat timings circular. |
-| **F12 / WP G** — Manifest digest & trust boundary | **PASS** | Added `compute_manifest_semantic_digest()` (`manifest_digest_version="1.0"`, excluding self-hashes), `from_date <= to_date`, `schema_version`, `isin`, `provider`, `resolve_price_basis()`, optional BOD `(key, symbol, ISIN)` & `expected_bod_master_sha256` cross-check in loader and CLI, explicit `TAMPER_EVIDENT_ONLY` / `UNSIGNED_LEGACY` labels (never `AUTHENTICATED`). ADR 0002 updated. | No external Ed25519 signing/KMS root of trust (deferred per ADR 0002 for single-UID local research). |
-| **WP H** — Instrument lifecycle & universe | **PASS (code) / BLOCKED (source provenance)** | `InstrumentLifecycle` enforces provenance/SHA-256/UTC cutoff and fails closed. 10-symbol watchlist labeled `fixed_engineering_sample_not_survivorship_free`. | Archived official NSE/issuer listing/identity documents with SHA-256 digests not yet bundled into local lifecycle JSONs. |
-| **WP I** — Tick-size units | **BLOCKED (`unconfirmed`)** | Live `2026-12` price increments across all 10 symbols match paise (`5.0` → `0.05`, `10.0` → `0.10`), alongside `CMTR/62174` & `CMTR/76441`. Kept `tick_size_unit_status="unconfirmed"` and `require_verified_tick_size_unit()` fail-closed. | No authoritative Upstox documentation states the `tick_size` unit (`rupees` vs `paise`). |
-| **WP J** — Bounded backfill & snapshot | **PASS (acquisition & snapshot)** | Fixed live `Content-Encoding: gzip` double-decode bug, deferred row-level OHLC inequalities to Phase 1/2 quarantine, and fixed `snapshot.py` `unassessed_date_ranges` string-list serialization (`v2` snapshot). `610/610` monthly chunks `SUCCEEDED`, `926,161` raw bars, `921,268` canonical rows persisted privately under gitignored `data/` (`1.1G` total). Reproducible snapshot built (`snap_769348d21b933c51`). | Gate remains `BLOCKED` (expected & honest) on external evidence items above. |
+| Item | Status | Evidence |
+|---|---|---|
+| **F5 / WP A & G** — Replay identity & fresh DB rebuild | **PASS** | `02732ef` excluded current BOD `cas_eligible_status` from `replay_equivalence_map()` and split metadata-only vs material revisions. Fresh calendar-matched rebuild (`fuzzy_journey_v2_replay02732ef_cal.sqlite3`, old DB untouched) cut `observation_revisions` and `SOURCE_VALUE_CONFLICT` from `1,176` → `0` while preserving all `1,176` duplicate deliveries as `canonical_observations` (`identical_delivery`, `612` distinct raw SHA-256s). |
+| **F6 / WP B** — Retrieval watermark end-to-end | **PASS** | Strict timezone-aware UTC watermark checks across `normalizer.py`, `upstox.py`, and `pipeline.py` (covered by `test_phase35_data_truth.py`). |
+| **F7 / WP C & E** — Corporate actions & register wiring | **PASS (code) / BLOCKED (official docs & 2022–2025 history)** | Added `src/fuzzy_journey/data/corporate_actions/register.py` and wired `--corporate-action-register` into snapshot CLI with `16` archived `2026` events (`14` cash div, `1` special div, `1` `KOTAKBANK` `1:5` split; `0` verified; `coverage_complete=false`; register SHA `f2b68e7b70731ce4f61648c563405429216527457f176f1b1edd93f33eafd621`). Live 5m V3 windows indicate empirical back-adjustment for splits/bonuses — do NOT double-adjust — while official docs remain silent. |
+| **F8 / WP D** — Overnight vs intraday risk (`v1.5`) | **PASS** | `and not opening_gap` guard on `overnight_gap_return` (verified in unit tests and real `RELIANCE` pre-CAS run). |
+| **F9 / WP E** — Same-slot relative volume (`v1.5`) | **PASS** | Keyed by `session_class:slot_regime:HH:MM` with sample count and diagnostic labels. |
+| **F10 / WP F & C** — Composite multi-year calendars | **PASS (code) / BLOCKED (coverage)** | Added `CompositeCalendarResolver` (`calendar.py`), structural `CalendarView` (`completeness.py`), and repeatable `--calendar-snapshot` CLI flags. Live snapshot v3 resolved `2022–2027`, superseded `nse_cm_2026_v1` with `nse_cm_2026_v2`, and surfaced `2023-06-28` vs `2023-06-29` Bakri Id revision gap (`CMTR/54757` Dec 2022 listed `2023-06-28`, raw Upstox shows `75` bars on `2023-06-28` and `0` on `2023-06-29`). |
+| **F12 / WP G & F** — Manifest audit & trust boundary | **PASS** | Added zero-silent-skip `audit_manifest_directory()` in `snapshot.py`. Live `strict` exited `2` rejecting the `2` unsigned legacy `2026-12-01..2026-12-10` manifests (`612` tamper-evident accepted). Live `allow-unsigned-legacy` accepted `614`, labeled `MIXED_TAMPER_EVIDENT_AND_UNSIGNED_LEGACY`, and blocked with `UNSIGNED_LEGACY_MANIFESTS_PRESENT(2)`. |
+| **A** — Watchlist vs BOD master resolver | **PASS** | Earlier `step 1640` exit `1` was a Python 3.11 f-string backslash `SyntaxError` in an inline command, not a `master.py` bug. Both `NSE_2026-12-31.json.gz` (`0a809860...`) and `NSE_2027-01-02.json.gz` (`335a8a58...`) resolve `10/10` uniquely. |
+| **B** — Verified 610-chunk backfill (read-only) | **PASS** | `610` unique chunks (`10 × 61`, `2022-01-01..2027-01-01`), `0` duplicates, `0` gaps/overlaps, `610/610` `SUCCEEDED` (`608` `INITIAL_DELIVERY`, `2` `IDENTICAL_DELIVERY`), `610` unique raw SHA-256s, `60,938,855` bytes, `926,161` raw rows, `0` sidecar/SHA/count/key/date mismatches. `4` unreferenced manifests explicitly explained. |
+| **D / WP H** — Lifecycle registry wiring | **PASS (code) / BLOCKED (source provenance)** | Added `src/fuzzy_journey/data/instruments/lifecycle.py`. `10` watchlist entries bound 1-to-1 as `verified=false`, `listing_date=null` (`fixed_engineering_sample_not_survivorship_free`). |
+| **WP I** — Tick-size units | **BLOCKED (`unconfirmed`)** | Live `2026-12` increments corroborate paise (`5.0→0.05`, `10.0→0.10`), but Upstox docs omit units. |
+| **H / WP J** — Snapshot v3 & independent digest check | **PASS (snapshot; gate `BLOCKED`)** | `snap_9e328984e97396ef` independently verified (sidecar SHA-256, recomputed semantic digest, and JSON types incl. `unassessed_date_ranges` as `list[str]`). |
 
-## 3. Acquired Private Dataset & Cohort (Never Committed to Git)
+## 3. Canonical DB v2 Rebuild Comparison (Old DB Preserved Untouched)
 
-- **Cohort (`configs/instruments.yaml`, fixed engineering sample — NOT survivorship-free):** `10` symbols (`RELIANCE`, `HDFCBANK`, `ICICIBANK`, `INFY`, `TCS`, `SBIN`, `BHARTIARTL`, `LT`, `AXISBANK`, `KOTAKBANK`).
-- **Provider / Endpoint / Range:** Upstox V3 `/v3/historical-candle/.../minutes/5/...`, `2022-01-01` → `2027-01-01` (`61` monthly chunks/symbol = `610/610` `SUCCEEDED`, `0` retries, `0` failures).
-- **Observed trading dates:** `2022-01-03` through `2027-01-01` (`1,240` dates/symbol).
-- **Raw rows:** `926,161` (`92,608` `RELIANCE` due to `2023-07-20` Jio Financial demerger special pre-open starting `10:00`, `92,617` each for the other 9).
-- **Canonical DB (`data/canonical/fuzzy_journey.sqlite3`):** `921,268` accepted canonical rows, `921,268` append-only `canonical_observations` (`initial_delivery`), `1,176` append-only `observation_revisions` (all `cas_eligible_status` legacy-replay metadata diffs; **0** OHLCV diffs), `6,109` `quarantine_records` (`2,930` `UNCONFIRMED_CAS_WINDOW_NOT_ASSESSED`, `1,960` `OUTSIDE_REGULAR_SESSION` from unverified special sessions, `1,176` `SOURCE_VALUE_CONFLICT` metadata-only, `3` genuine vendor OHLC corruptions on `2024-06-25T09:15:00+05:30` across `HDFCBANK`, `ICICIBANK`, `BHARTIARTL`, plus `40` legacy Dec 1–10 CAS-window duplicates).
+| Metric | Old DB (`fuzzy_journey.sqlite3`) | New DB (`fuzzy_journey_v2_replay02732ef_cal.sqlite3`) |
+|---|---:|---:|
+| File size (bytes) | `1,015,169,024` (mtime_ns `1798870914021405980`, unchanged) | `1,012,985,856` |
+| `canonical_candles` | `921,268` | `921,268` |
+| `canonical_observations` | `921,268` (`initial_delivery`) | `922,444` (`921,268` `initial_delivery` + `1,176` `identical_delivery`) |
+| Distinct `source_raw_sha256` in obs | — | `612` (`610` backfill + `2` legacy) |
+| `observation_revisions` | `1,176` (`["cas_eligible_status"]`) | **`0`** |
+| `SOURCE_VALUE_CONFLICT` quarantine | `1,176` | **`0`** |
+| `UNCONFIRMED_CAS_WINDOW_NOT_ASSESSED` | `2,970` | `2,970` (`2,930 + 40` legacy) |
+| `OUTSIDE_REGULAR_SESSION` | `1,960` | `1,960` |
+| Real OHLC anomalies (`LOW_ABOVE` / `HIGH_BELOW`) | `2` / `1` | `2` / `1` (all `2024-06-25T09:15:00+05:30`) |
+| `quarantine_records` total | `6,109` | **`4,933`** |
 
-## 4. Per-Instrument Completeness Summary (`2022-01-01..2027-01-01`, no unified lifecycle/calendar)
+*(An additional no-calendar rebuild `fuzzy_journey_v2_replay02732ef_full.sqlite3` produced `920,048` candles and `3,180` `OUTSIDE_REGULAR_SESSION`, revealing the `2023-06-28` vs `2023-06-29` Bakri Id calendar discrepancy.)*
 
-| Symbol | Instrument Key | Status | Canonical Valid | Zero-Vol Valid | Quarantined | Notes |
-|---|---|---|---:|---:|---:|---|
-| `AXISBANK` | `NSE_EQ|INE238A01034` | `INCOMPLETE` | `92,128` | `1` | `489` | `293` unassessed CAS + `196` special-session |
-| `BHARTIARTL` | `NSE_EQ|INE397D01024` | `INCOMPLETE` | `92,127` | `1` | `490` | `+1` corrupt OHLC `2024-06-25 09:15` (`H < O`) |
-| `HDFCBANK` | `NSE_EQ|INE040A01034` | `INCOMPLETE` | `92,127` | `3` | `490` | `+1` corrupt OHLC `2024-06-25 09:15` (`L > O`) |
-| `ICICIBANK` | `NSE_EQ|INE090A01021` | `INCOMPLETE` | `92,127` | `3` | `490` | `+1` corrupt OHLC `2024-06-25 09:15` (`L > O`) |
-| `INFY` | `NSE_EQ|INE009A01021` | `INCOMPLETE` | `92,128` | `3` | `1,077` | `+588` legacy `cas_eligible_status` replay diffs |
-| `KOTAKBANK` | `NSE_EQ|INE237A01036` | `INCOMPLETE` | `92,128` | `1` | `489` | `293` unassessed CAS + `196` special-session |
-| `LT` | `NSE_EQ|INE018A01030` | `INCOMPLETE` | `92,128` | `1` | `489` | `293` unassessed CAS + `196` special-session |
-| `RELIANCE` | `NSE_EQ|INE002A01018` | `INCOMPLETE` | `92,119` | `2` | `1,077` | `-9` bars `2023-07-20` demerger; `+588` legacy replay diffs |
-| `SBIN` | `NSE_EQ|INE062A01020` | `INCOMPLETE` | `92,128` | `2` | `489` | `293` unassessed CAS + `196` special-session |
-| `TCS` | `NSE_EQ|INE467B01029` | `INCOMPLETE` | `92,128` | `2` | `489` | `293` unassessed CAS + `196` special-session |
+## 4. Per-Instrument Completeness (Snapshot v3, Multi-Year Composite Calendar)
 
-*(All 10 reports carry `expected_bar_count=0`, `missing_expected_bar_count=0` because no unified verified 2022–2027 calendar snapshot or verified lifecycle JSON was supplied; every unverified date remains honestly blocked rather than assumed complete.)*
+| Symbol | Instrument Key | Status | Expected (Verified Windows) | Observed Valid | Missing | Zero-Vol | Quarantined (Unique Slot) | Unassessed Range |
+|---|---|---|---:|---:|---:|---:|---:|---|
+| `AXISBANK` | `NSE_EQ|INE238A01034` | `INCOMPLETE` | `7,679` | `92,128` | `0` | `1` | `489` | `2022-01-01..2027-01-01` |
+| `BHARTIARTL` | `NSE_EQ|INE397D01024` | `INCOMPLETE` | `7,679` | `92,127` | `0` | `1` | `490` | `2022-01-01..2027-01-01` |
+| `HDFCBANK` | `NSE_EQ|INE040A01034` | `INCOMPLETE` | `7,679` | `92,127` | `0` | `3` | `490` | `2022-01-01..2027-01-01` |
+| `ICICIBANK` | `NSE_EQ|INE090A01021` | `INCOMPLETE` | `7,679` | `92,127` | `0` | `3` | `490` | `2022-01-01..2027-01-01` |
+| `INFY` | `NSE_EQ|INE009A01021` | `INCOMPLETE` | `7,679` | `92,128` | `0` | `3` | `489` | `2022-01-01..2027-01-01` |
+| `KOTAKBANK` | `NSE_EQ|INE237A01036` | `INCOMPLETE` | `7,679` | `92,128` | `0` | `1` | `489` | `2022-01-01..2027-01-01` |
+| `LT` | `NSE_EQ|INE018A01030` | `INCOMPLETE` | `7,679` | `92,128` | `0` | `1` | `489` | `2022-01-01..2027-01-01` |
+| `RELIANCE` | `NSE_EQ|INE002A01018` | `INCOMPLETE` | `7,679` | `92,119` | `0` | `2` | `489` | `2022-01-01..2027-01-01` |
+| `SBIN` | `NSE_EQ|INE062A01020` | `INCOMPLETE` | `7,679` | `92,128` | `0` | `2` | `489` | `2022-01-01..2027-01-01` |
+| `TCS` | `NSE_EQ|INE467B01029` | `INCOMPLETE` | `7,679` | `92,128` | `0` | `2` | `489` | `2022-01-01..2027-01-01` |
 
-## 5. Empirical F7 Corporate-Action Checks (Verified Facts vs Unconfirmed)
+*(Per-symbol `quarantined_record_count` deduplicates by `bar_start_utc`, so the `40` legacy `2026-12-01..2026-12-10` rows for `RELIANCE` and `INFY` collapse onto the same `20` timestamps each; total DB rows in `quarantine_records` = `4,933`.)*
 
-| Symbol | Event | Ex-Date | Pre-Close External Ref (Search) | Upstox V3 Pre-Close (5m last) | Upstox V3 Ex-Date Open | Empirical Result |
-|---|---|---|---|---:|---:|---|
-| `KOTAKBANK` | `5:1` Split | `2026-01-14` | `₹2,132.00` (`÷5 = ₹426.40`) | `₹426.40` | `₹426.00` | Empirically back-adjusted (`0.00` diff) |
-| `RELIANCE` | `1:1` Bonus | `2024-10-28` | `₹2,655.45` (`÷2 = ₹1,327.73`) | `₹1,328.15` | `₹1,337.00` | Empirically back-adjusted |
-| `HDFCBANK` | `1:1` Bonus | `2025-08-26` | `₹1,964.10` (`÷2 = ₹982.05`) | `₹984.60` | `₹979.50` | Empirically back-adjusted |
-| `RELIANCE` | Jio Financial Demerger | `2023-07-20` | — | `₹1,359.75` | `₹1,299.50` (`-4.43%`, `10:00` start) | **UNCONFIRMED** adjustment methodology |
-| `HDFCBANK` | HDFC Ltd Merger | `2023-07-01` | — | `₹850.00` (`2023-06-30`) | `₹856.20` (`2023-07-03`) | **UNCONFIRMED** |
-| `TCS` / `INFY` / `SBIN` / `LT` / `RELIANCE` | Cash Dividends (`2026`) | Various | — | Mixed small opens (`-₹24` to `+₹7.1`) | — | **UNCONFIRMED** (not proven adjusted or unadjusted) |
+## 5. Empirical F7 Corporate-Action Checks (Verified vs Unconfirmed)
 
-*(Zero `>10%` overnight gaps across all 10 symbols in 5 years. Retrospective revision timing cannot be proved from a single-day pull.)*
+- **Empirically back-adjusted in Upstox V3 5m bars (do NOT double-adjust):** `KOTAKBANK` `5:1` split (`2026-01-14`, V3 pre-close `₹426.40` vs search-ref `₹2,132.00 ÷ 5 = ₹426.40`), `RELIANCE` `1:1` bonus (`2024-10-28`, `₹1,328.15` vs search-ref `₹2,655.45 ÷ 2 = ₹1,327.73`), `HDFCBANK` `1:1` bonus (`2025-08-26`, `₹984.60` vs search-ref `₹1,964.10 ÷ 2 = ₹982.05`).
+- **Unconfirmed:** Official Upstox V3 written adjustment specification, dividends, demergers (`RELIANCE`/Jio `2023-07-20`), mergers (`HDFCBANK`/`HDFC` `2023-07-01`), retrospective revision timing, and 2022–2025 corporate-action history (Upstox API returns `2026`-only events).
 
-## 6. Deterministic Dataset Snapshot
+## 6. Deterministic Dataset Snapshot v3 (Gitignored)
 
-- **Path (gitignored):** `data/manifests/dataset_snapshot_phase35_2022-01-01_2027-01-01_v2.json` (+ `.sha256` = `156c640f2c167a821c983f11a1914f390a3290c5f8d66bcfbbfddde1e0af8b60`, `TAMPER_EVIDENT_ONLY`; supersedes earlier `v1` artifact preserved untouched locally after fixing `unassessed_date_ranges` serialization from character lists to date-range strings)
-- **Snapshot ID:** `snap_769348d21b933c51`
-- **Snapshot Digest:** `769348d21b933c519fd22e0724b01e32d80e5e5bd79472a3b9d0b4709aa79e52`
-- **Final Gate Status:** `BLOCKED` (`CALENDAR_INCOMPLETE`, 10× `INSTRUMENT_NOT_COMPLETE`, `LIFECYCLE_EVIDENCE_INCOMPLETE`, `OBSERVATION_REVISIONS_PRESENT(1176)`, `PROVIDER_PRICE_BASIS_UNCONFIRMED`, `TICK_SIZE_UNIT_UNCONFIRMED`)
+- **Path:** `data/manifests/dataset_snapshot_phase35_2022-01-01_2027-01-01_v3.json` (`v1` and `v2` preserved untouched)
+- **Sidecar SHA-256:** `631fd9065dff851c2277ec6b5b449c3d72eeafc2e1e784e0ca1ea8afcb499aef`
+- **Snapshot ID:** `snap_9e328984e97396ef`
+- **Snapshot Digest:** `9e328984e97396ef312bee3dd7f3f31ef291f09e52a87cf7cf468bdb19d6d541`
+- **Schema Version:** `1.1`
+- **Source Commit SHA:** `0992eea6f1c63a153712c6ff7ad0e26a1df2555a`
+- **Superseded Calendar Versions:** `["nse_cm_2026_v1"]`
+- **Integrity Status:** `MIXED_TAMPER_EVIDENT_AND_UNSIGNED_LEGACY` (`612` tamper-evident + `2` unsigned legacy, `0` rejected, `0` silent skips)
+- **Final Gate Status:** `BLOCKED` (`CALENDAR_INCOMPLETE`, `CORPORATE_ACTION_COVERAGE_INCOMPLETE`, 10× `INSTRUMENT_NOT_COMPLETE:*:INCOMPLETE`, `LIFECYCLE_UNVERIFIED`, `PROVIDER_PRICE_BASIS_UNCONFIRMED`, `TICK_SIZE_UNIT_UNCONFIRMED`, `UNSIGNED_LEGACY_MANIFESTS_PRESENT(2)`)
 
-## 7. Remaining Blockers to Close Data Truth Gate
+## 7. Remaining External Blockers to Close Data Truth Gate
 
-1. Official Upstox written specification of `/v3/historical-candle` corporate-action adjustment policy (incl. dividends, mergers, demergers, retrospective revisions).
-2. Complete 2022–2026 corporate-action register sourced from official NSE/issuer filings (Upstox API returns `2026`-only events).
+1. Official Upstox written `/v3/historical-candle` corporate-action adjustment specification (incl. dividends, mergers, demergers, retrospective revisions).
+2. Complete 2022–2026 official NSE/issuer corporate-action register (Upstox API returns `2026`-only events).
 3. Authoritative Upstox written unit specification for BOD `tick_size` (`rupees` vs `paise`).
-4. Exhaustive annual NSE CMTR circular sweeps for `2022–2026`, direct PDF archival for ad-hoc 2024 circulars (`2024-01-22`, `2024-01-20`, `2024-03-02`, `2024-05-18`, `2024-11-20`), historical per-date CAS eligibility archive (`2026-08-03+`), and future `2027-10-29` Muhurat timing circular.
-5. Archived SHA-256-verified official NSE/issuer listing & identity-change documents for the 10 watchlist symbols (plus founder decision if moving beyond fixed engineering sample to a survivorship-free universe).
-6. Reconciliation of the 3 real corrupt `2024-06-25T09:15:00+05:30` vendor opening bars (`HDFCBANK`, `ICICIBANK`, `BHARTIARTL`) against official NSE trade/bhavcopy reference.
+4. Exhaustive annual NSE CMTR circular sweeps (2022–2026), including the **revising 2023 Bakri Id circular** (`2023-06-28` vs `2023-06-29`), ad-hoc 2024 circulars (`2024-01-22`, `2024-01-20`, `2024-03-02`, `2024-05-18`, `2024-11-20`), per-date historical CAS eligibility archive (`2026-08-03+`), and future `2027-10-29` Muhurat timings circular.
+5. Archived SHA-256-verified official NSE/issuer listing & identity-change documents for the 10 watchlist symbols (plus universe-policy decision if moving beyond a fixed engineering sample).
+6. Reconciliation of the `3` real corrupt `2024-06-25T09:15:00+05:30` vendor opening bars (`HDFCBANK`, `ICICIBANK`, `BHARTIARTL`) against official NSE trade/bhavcopy reference.
+7. Decision on the `2` legacy unsigned `2026-12-01..2026-12-10` manifests if `strict`-only lineage is required (currently explicitly audited & flagged via `UNSIGNED_LEGACY_MANIFESTS_PRESENT(2)`).
 
-## 8. Final Quality Verification & CI
+## 8. Final Verification & Safety Confirmations
 
-*(Populated in the final commit verification / PR update step once final commit SHA and exact-head CI run complete.)*
-
-## 9. Safety & Scope Confirmations
-
-- Zero Phase 4+ code, zero trading signals, zero backtesting, zero ML/DL/RL training, zero broker orders, zero live trading.
-- Zero credentials, `.env`, tokens, or private Upstox `data/` committed to Git.
+- Code commit `0992eea6f1c63a153712c6ff7ad0e26a1df2555a` passed `ruff format --check` (`75` files), `ruff check`, strict `mypy` (`75` source files), `pytest -q` (`316 passed in 2.96s`), `uv build`, and isolated Python 3.11 wheel import (`47` submodules + `py.typed`). Exact-head GitHub Actions CI URL is recorded on PR #8 and in the final handoff report (avoiding an un-CI'd post-green doc commit).
+- Zero Phase 4+ code, zero signals, zero backtesting, zero ML/DL/RL training, zero broker orders, zero live trading, zero credentials or private `data/` committed.
 - PR #8 remains Draft and unmerged; Issue #7 remains open.

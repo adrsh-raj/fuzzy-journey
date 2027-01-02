@@ -2,48 +2,44 @@
 
 **Single Resume Authority** for the authorized Phase 3.5 Data Truth Gate milestone ([Issue #7](https://github.com/adrsh-raj/fuzzy-journey/issues/7), [PR #8](https://github.com/adrsh-raj/fuzzy-journey/pull/8)).
 
-- **Last Updated (UTC):** `2027-01-02T06:27:00Z`
+- **Last Updated (UTC):** `2027-01-02T12:11:00Z`
 - **Repository:** `https://github.com/adrsh-raj/fuzzy-journey`
 - **Authorized Branch:** `fix/e2e-audit-hardening` (PR #8 base `main` at `d82563ad8bb485acc1bf10f785d8b7edced1af0d`)
-- **Active Working Tree:** Detached worktree `/home/kali/Videos/fuzzy-journey-pr8-work` based on `7b9b5503c071622ba8a4c80e3998672d8b4d4828`. Original `/home/kali/Videos/fuzzy-journey` remains untouched at `2caa263408deb02378aef5be240c1496b7b38e7e` (`.agents/`, `AGENTS.md`, `.env`, `data/` preserved).
+- **Starting Remote PR HEAD (Reconciled From):** `02732efc0da1e5d1624253b473f44cdec722e22d` (CI run [53261884441](https://github.com/adrsh-raj/fuzzy-journey/actions/runs/53261884441), `309 passed`; historical prior report at `79ca494f4a88299332dab8f14a89f1e4c86c540b` / `306 passed` / `snap_769348d21b933c51` is superseded)
+- **Active Working Tree:** Detached worktree `/home/kali/Videos/fuzzy-journey-pr8-02732ef` (code commit `0992eea6f1c63a153712c6ff7ad0e26a1df2555a` on top of `02732efc0da1e5d1624253b473f44cdec722e22d`). Original `/home/kali/Videos/fuzzy-journey` remains untouched at `2caa263408deb02378aef5be240c1496b7b38e7e` (`.agents/`, `AGENTS.md`, `.env`, `data/` preserved). Prior detached worktree `/home/kali/Videos/fuzzy-journey-pr8-work` remains untouched at `79ca494f4a88299332dab8f14a89f1e4c86c540b`.
 - **PR #8 State:** Open, **Draft**, **unmerged**. Issue #7 remains **open**.
 - **Verdict (Partial-Close Rule):**
   - **`ENGINEERING_IMPLEMENTATION: PASS`**
   - **`DATA_TRUTH_GATE: BLOCKED`**
   - **`ENGINEERING COMPLETE / DATA GATE BLOCKED`**
-- **Latest Verified Local Quality Gate (before commit):**
-  - `uv run --no-sync ruff format --check src tests scripts` → `72 files already formatted` (exit `0`)
-  - `uv run --no-sync ruff check src tests scripts` → `All checks passed!` (exit `0`)
-  - `uv run --no-sync mypy src tests scripts` → `Success: no issues found in 72 source files` (exit `0`)
-  - `uv run --no-sync pytest -q` → `306 passed in 2.44s` (exit `0`)
-  - `uv build --out-dir /tmp/fuzzy-journey-phase-3-5-dist-v2` → sdist + wheel built (exit `0`)
-  - Isolated Python 3.11 `--offline` wheel import → `ISOLATED_WHEEL_OK modules=45 py.typed=True` (exit `0`; `45` submodules under `fuzzy_journey`)
+- **Latest Verified Local Quality Gate (code SHA `0992eea6f1c63a153712c6ff7ad0e26a1df2555a`):**
+  - `ruff format --check src tests scripts` → `75 files already formatted` (exit `0`)
+  - `ruff check src tests scripts` → `All checks passed!` (exit `0`)
+  - `mypy src tests scripts` → `Success: no issues found in 75 source files` (exit `0`)
+  - `pytest -q` → `316 passed in 2.96s` (exit `0`)
+  - `uv build --out-dir /tmp/fuzzy-journey-phase-3-5-dist-v3` → sdist + wheel built (exit `0`)
+  - Isolated Python 3.11 `--offline` wheel import → `ISOLATED_WHEEL_OK modules=47 py.typed=True` (exit `0`; `47` submodules under `fuzzy_journey`)
 
-## Work Package Status Matrix
+## Reconciliation & Defect Closure Matrix (A–H)
 
-| WP | Scope | Status | Notes |
+| Item | Scope | Status | Evidence |
 |---|---|---|---|
-| A | F5 Replay identity, provenance & revisions | PASS | `canonical_observations` tracks `delivery_classification`/`from_date`/`to_date`; append-only `observation_revisions` + triggers; `NON_EXCHANGE_SOURCE_OFFSET` excluded from `replay_equivalence_map()`. Live `--refetch-completed` (`RELIANCE`/`INFY` `2026-12`) returned `IDENTICAL_DELIVERY`. 2-day cross-delivery replay raised `1,176` `cas_eligible_status` metadata-only diffs (`0` OHLCV diffs). |
-| B | F6 Retrieval watermark end-to-end | PASS | Strict timezone-aware UTC watermark checks across `normalizer.py`, `upstox.py`, `pipeline.py`. |
-| G | F12 Canonical manifest digest, BOD cross-check & trust model | PASS | `compute_manifest_semantic_digest()`, BOD `(key, symbol, ISIN)` & SHA cross-checks, `TAMPER_EVIDENT_ONLY` / `UNSIGNED_LEGACY` labels, ADR 0002 updated. |
-| F | F10 Versioned NSE calendars (2022–2027) & CAS 2.0 | BLOCKED (external coverage) | Primary `CMTR77355.zip` + CAS 2.0 FAQ + `73362`/`74466.zip`/`76170`/`76963.zip` + 2022–2025 holiday/Muhurat/Budget/election PDFs archived & hashed. Snapshots `2022..2025_v1_partial` + `2026_v2` added. All stay `calendar_complete: false`. |
-| H | Point-in-time instrument lifecycle & universe | BLOCKED (source provenance) | Code fail-closed; fixed 10-symbol engineering sample (not survivorship-free); official archived NSE/issuer listing PDFs pending. |
-| C | F7 Corporate actions empirical verification & price basis | BLOCKED (official docs & full register) | Upstox V3 docs silent; `/v2/fundamentals/{isin}/corporate-actions` returned `2026`-only events. Live 5m windows show empirical back-adjustment for `KOTAKBANK` `5:1` split (`2026-01-14`), `RELIANCE` `1:1` bonus (`2024-10-28`), `HDFCBANK` `1:1` bonus (`2025-08-26`); dividends/demergers/mergers/revision timing remain unconfirmed → `UNCONFIRMED`. |
-| I | Tick-size unit verification | BLOCKED (`unconfirmed`) | `2026-12` price increments across all 10 symbols match paise (`5.0→0.05`, `10.0→0.10`), corroborating `CMTR/62174` & `CMTR/76441`, but Upstox docs omit units → stays `"unconfirmed"`. |
-| D | F8 Overnight vs intraday risk | PASS | Added `and not opening_gap` guard (`v1.5`). Verified E2E on `84,563` real `RELIANCE` pre-CAS bars. |
-| E | F9 Same-slot relative volume | PASS | `session_class:slot_regime:HH:MM` slot isolation + sample count & diagnostics (`v1.5`). Verified `2024-11-01` Muhurat isolation (`n=0`). |
-| J | Bounded backfill (2022-01-01..2027-01-01) & snapshot | PASS (acquisition & snapshot; gate `BLOCKED`) | Fixed `Content-Encoding: gzip` double-decode bug, deferred row-level OHLC inequalities to Phase 1/2 quarantine (`3` corrupt `2024-06-25T09:15` opening bars caught on `HDFCBANK`, `ICICIBANK`, `BHARTIARTL`), and fixed `snapshot.py` `unassessed_date_ranges` serialization (`list(rep.unassessed_date_ranges)`). `610/610` chunks `SUCCEEDED`, `926,161` raw rows, `921,268` canonical rows, `6,109` quarantine rows, `1,176` metadata revisions (`1.1G` under gitignored `data/`, `23G` free). Snapshot `v2` `snap_769348d21b933c51` (`digest=769348d21b933c519fd22e0724b01e32d80e5e5bd79472a3b9d0b4709aa79e52`, `BLOCKED`). |
-| K | E2E QA, docs, commit/push & exact-head CI | IN_PROGRESS | Docs & closeout report written; next: commit, push, update Draft PR #8, verify exact-head CI. |
+| **A** | Watchlist vs BOD instrument master resolution | **PASS** | Prior exit code 1 (`step 1640`) was a Python 3.11 `SyntaxError` (backslash in f-string) inside a one-off inline command, not a `master.py` defect. Verified `10/10` unique `NSE_EQ/EQ` matches on both `NSE_2026-12-31.json.gz` (`0a809860...`) and `NSE_2027-01-02.json.gz` (`335a8a58...`). Wired optional `--instrument-master-raw` + `--expected-bod-sha256` into `scripts/build_dataset_snapshot.py`. |
+| **B** | Read-only proof of existing 610-chunk backfill | **PASS** | Zero re-downloads. Verified `610` unique chunks (`10 × 61` months, `2022-01-01..2027-01-01`), `0` duplicates, `0` gaps/overlaps, `610/610` `SUCCEEDED`, `610` unique raw SHA-256s, `60,938,855` bytes, `926,161` raw rows, `0` sidecar/SHA/count/key/date mismatches. `4` unreferenced manifests explicitly accounted for (`2` legacy `2026-12-01..2026-12-10` without sidecars + `2` initial `2026-12-01..2026-12-31` superseded by identical refetches). |
+| **C** | Multi-year composite calendar resolver & CLI | **PASS (code) / BLOCKED (coverage)** | Added `CompositeCalendarResolver` (`calendar.py`), structural `CalendarView` (`completeness.py`), repeatable `--calendar-snapshot` in `build_dataset_snapshot.py` & `report_completeness.py`. Live supersession verified (`nse_cm_2026_v1` superseded by `nse_cm_2026_v2`). Surfaced real `2023-06-28` vs `2023-06-29` Bakri Id revision gap in `nse_eq_calendar_2023_v1_partial.json`. |
+| **D** | Lifecycle registry loader & cohort binding | **PASS (code) / BLOCKED (provenance)** | Added `src/fuzzy_journey/data/instruments/lifecycle.py` (`load_lifecycle_registry`, `bind_lifecycles_to_cohort`). Wired repeatable `--lifecycle-json` into snapshot CLI with `10` unverified entries (`verified=false`, `listing_date=null`, no fabricated dates). |
+| **E** | Corporate-action register loader & coverage | **PASS (code) / BLOCKED (official policy & 2022–2025)** | Added `src/fuzzy_journey/data/corporate_actions/register.py` (`CorporateActionRegister`, `load_corporate_action_register`). Wired `--corporate-action-register` with `16` real archived `2026` events (`14` cash div, `1` special div, `1` split; `0` verified; `coverage_complete=false`; register SHA `f2b68e7b...`). |
+| **F** | Strict manifest audit & trust policy | **PASS** | Added `audit_manifest_directory()` in `snapshot.py` (zero silent skips). Live `strict` check exited `2` rejecting the exact `2` unsigned legacy manifests (`612` tamper-evident accepted). Live `allow-unsigned-legacy` accepted `614` (`612` tamper-evident + `2` `UNSIGNED_LEGACY`, `integrity_status=MIXED_TAMPER_EVIDENT_AND_UNSIGNED_LEGACY`, blocking `UNSIGNED_LEGACY_MANIFESTS_PRESENT(2)`). |
+| **G** | Clean canonical DB v2 rebuild (new path only) | **PASS** | Old `fuzzy_journey.sqlite3` untouched (`1,015,169,024` B). Calendar-matched rebuild `fuzzy_journey_v2_replay02732ef_cal.sqlite3`: `921,268` candles, `922,444` observations (`921,268` `initial_delivery` + `1,176` `identical_delivery`, `612` distinct raw SHA-256s), `0` `observation_revisions` (down from `1,176`), `0` `SOURCE_VALUE_CONFLICT` (down from `1,176`), `4,933` quarantine rows (`3` real vendor OHLC anomalies preserved). |
+| **H** | Snapshot v3 & independent verification | **PASS (snapshot; gate `BLOCKED`)** | `data/manifests/dataset_snapshot_phase35_2022-01-01_2027-01-01_v3.json` (v1 & v2 untouched): `snap_9e328984e97396ef`, digest `9e328984e97396ef312bee3dd7f3f31ef291f09e52a87cf7cf468bdb19d6d541`, sidecar `631fd9065dff851c2277ec6b5b449c3d72eeafc2e1e784e0ca1ea8afcb499aef`, schema `1.1`, `final_gate_status=BLOCKED`. |
 
 ## Do-Not-Repeat List
 
-- Do **not** re-run the `610`-chunk `2022-01-01..2027-01-01` backfill (all `610/610` `SUCCEEDED` in `data/canonical/backfill_state.sqlite3`).
+- Do **not** re-run the `610`-chunk `2022-01-01..2027-01-01` backfill.
+- Do **not** overwrite, rename, or delete `fuzzy_journey.sqlite3`, `dataset_snapshot_...json` (`v1`), `..._v2.json`, or `..._v3.json`.
 - Do **not** commit or upload `data/` or `.env`.
-- Do **not** merge PR #8 or close Issue #7.
+- Do **not** merge PR #8, mark it ready, or close Issue #7.
 
 ## Exact Next Action
 
-1. Review `git status --short`, commit scoped changes cleanly in `/home/kali/Videos/fuzzy-journey-pr8-work`, push `git push origin HEAD:refs/heads/fix/e2e-audit-hardening`.
-2. Update Draft PR #8 description via `gh api --method PATCH` (keep Draft & unmerged).
-3. Watch exact-head GitHub Actions CI run until completion and record exact SHA + run URL in `docs/PHASE_3_5_CLOSEOUT.md` (or final report).
-4. Close Data Truth Gate only after resolving the 6 blockers listed in `docs/PHASE_3_5_CLOSEOUT.md` Section 7.
+Resolve the external evidence blockers listed in `docs/PHASE_3_5_CLOSEOUT.md` Section 7 (now also including the revised `2023-06-28` vs `2023-06-29` Bakri Id NSE circular and the `2` unsigned legacy `2026-12-01..2026-12-10` manifests if strict-only lineage is desired), then re-run `scripts/build_dataset_snapshot.py` into a new versioned snapshot file.
