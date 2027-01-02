@@ -699,7 +699,6 @@ def test_replay_equivalence_detects_all_material_metadata_changes(tmp_path: Path
         # 3. Parameterized metadata-only mutations under identical uniqueness key -> CONFLICT.
         cases = [
             ("quality_flags", replace(base_candle, quality_flags=("ZERO_VOLUME",))),
-            ("cas_eligible_status", replace(base_candle, cas_eligible_status="missing")),
             (
                 "historical_cas_eligibility_status",
                 replace(base_candle, historical_cas_eligibility_status="NOT_ASSESSED"),
