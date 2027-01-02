@@ -801,10 +801,7 @@ def evaluate_completeness(
             total_missing > 0
             or acq_failed_chunks > 0
             or total_quarantined > 0
-            or any(
-                reason.startswith(incomplete_prefixes)
-                for reason in blocking_reasons
-            )
+            or any(reason.startswith(incomplete_prefixes) for reason in blocking_reasons)
         )
         final_status = "INCOMPLETE" if has_confirmed_incompleteness else "NOT_ASSESSED"
     elif total_observed == 0 and total_expected > 0 and all_expected_no_bar:
