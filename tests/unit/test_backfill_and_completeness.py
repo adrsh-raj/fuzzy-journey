@@ -705,3 +705,56 @@ def test_no_data_status_does_not_mask_other_blocking_reasons() -> None:
     )
     assert report.final_status == "NOT_ASSESSED"
     assert "INSTRUMENT_LIFECYCLE_UNVERIFIED" in report.blocking_reasons
+
+
+@pytest.mark.integration
+def test_completeness_cli_loads_lifecycle_and_writes_csv_without_json(
+    tmp_path: Path,
+) -> None:
+    db_path = tmp_path / "empty.sqlite3"
+    db_path.write_bytes(b"")
+    lifecycle_path = tmp_path / "lifecycle.json"
+    lifecycle_path.write_text(
+        json.dumps(
+            {
+                "instrument_key": RELIANCE.instrument_key,
+                "listing_date": "2000-01-01",
+                "delisting_date": None,
+                "verified": True,
+                "source": "https://example.invalid/synthetic-listing-evidence",
+                "source_sha256": "c" * 64,
+                "retrieved_at_utc": "2027-01-01T00:00:00+00:00",
+                "identity_changes": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+    csv_path = tmp_path / "only.csv"
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(REPO_ROOT / "scripts" / "report_completeness.py"),
+            "--instrument-key",
+            RELIANCE.instrument_key,
+            "--from-date",
+            "2026-07-01",
+            "--to-date",
+            "2026-07-01",
+            "--db-path",
+            str(db_path),
+            "--calendar-snapshot",
+            str(REPO_ROOT / "configs" / "calendars" / "nse_eq_calendar_2026_v1.json"),
+            "--lifecycle-json",
+            str(lifecycle_path),
+            "--output-csv",
+            str(csv_path),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 1
+    payload = json.loads(proc.stdout)
+    assert payload["lifecycle_verified"] is True
+    assert (csv_path).is_file()
+    assert "trading_date,day_type" in csv_path.read_text(encoding="utf-8")
