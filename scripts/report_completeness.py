@@ -8,7 +8,6 @@ import json
 import sys
 from collections.abc import Sequence
 from datetime import date
-import json
 from pathlib import Path
 
 from fuzzy_journey.data.ingestion import BackfillChunkRecord, BackfillStateStore
@@ -60,26 +59,54 @@ def _load_lifecycle_json(path: Path, *, instrument_key: str) -> InstrumentLifecy
     for index, raw_change in enumerate(raw_changes):
         if not isinstance(raw_change, dict):
             raise ValueError(f"Lifecycle identity_changes[{index}] must be an object.")
+        try:
+            effective_date = date.fromisoformat(raw_change["effective_date"])
+            change_type = raw_change["change_type"]
+            previous_value = raw_change["previous_value"]
+            new_value = raw_change["new_value"]
+            change_source = raw_change["source"]
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValueError(
+                f"Lifecycle identity_changes[{index}] is missing required fields."
+            ) from exc
+        if not all(
+            isinstance(value, str) and value.strip()
+            for value in (change_type, previous_value, new_value, change_source)
+        ):
+            raise ValueError(
+                f"Lifecycle identity_changes[{index}] requires non-empty text fields."
+            )
         changes.append(
             InstrumentIdentityChange(
-                effective_date=date.fromisoformat(raw_change["effective_date"]),
-                change_type=str(raw_change["change_type"]),
-                previous_value=str(raw_change["previous_value"]),
-                new_value=str(raw_change["new_value"]),
-                source=str(raw_change["source"]),
+                effective_date=effective_date,
+                change_type=change_type,
+                previous_value=previous_value,
+                new_value=new_value,
+                source=change_source,
                 source_sha256=raw_change.get("source_sha256"),
                 notes=str(raw_change.get("notes", "")),
             )
         )
 
+    source = payload.get("source")
+    source_sha256 = payload.get("source_sha256")
+    retrieved_at_utc = payload.get("retrieved_at_utc")
+    if not isinstance(source, str) or not source.strip():
+        raise ValueError("Lifecycle source must be a non-empty URL or reference.")
+    if not isinstance(source_sha256, str) or len(source_sha256) != 64:
+        raise ValueError("Lifecycle source_sha256 must be a 64-character lowercase digest.")
+    if any(ch not in "0123456789abcdef" for ch in source_sha256):
+        raise ValueError("Lifecycle source_sha256 must be lowercase hexadecimal.")
+    if not isinstance(retrieved_at_utc, str) or not retrieved_at_utc.strip():
+        raise ValueError("Lifecycle retrieved_at_utc is required.")
     lifecycle = InstrumentLifecycle(
         instrument_key=instrument_key,
         listing_date=parse_optional_date("listing_date"),
         delisting_date=parse_optional_date("delisting_date"),
         verified=True,
-        source=payload.get("source"),
-        source_sha256=payload.get("source_sha256"),
-        retrieved_at_utc=payload.get("retrieved_at_utc"),
+        source=source,
+        source_sha256=source_sha256,
+        retrieved_at_utc=retrieved_at_utc,
         identity_changes=tuple(changes),
         notes=str(payload.get("notes", "")),
     )
@@ -185,7 +212,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
         print(json.dumps(report.to_dict(), indent=2, sort_keys=True))
         return 0 if report.final_status == "COMPLETE" else 1
-    except (CalendarError, ValueError, OSError) as exc:
+    except (CalendarError, ValueError, OSError, KeyError, TypeError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 2
 
