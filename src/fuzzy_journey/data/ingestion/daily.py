@@ -249,9 +249,10 @@ def _session_completion_time_ist(
     day_info = cal.resolve_day(trading_date)
     if not day_info.is_trading_day:
         return default_cutoff
-    if day_info.continuous_slots_ist:
-        last_slot = max(day_info.continuous_slots_ist)
-        # Allow margin after last bar-start; never earlier than default for full sessions.
+    if day_info.continuous_slots_ist or day_info.closing_auction_slots_ist:
+        all_slots = (*day_info.continuous_slots_ist, *day_info.closing_auction_slots_ist)
+        last_slot = max(all_slots)
+        # Allow margin after last bar-start (incl. CAS); never earlier than default full close.
         end_dt = last_slot + timedelta(minutes=20)
         if day_info.day_type in {"muhurat_session", "shortened_session", "special_session"}:
             return end_dt.time()

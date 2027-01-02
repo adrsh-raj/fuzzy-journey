@@ -10,7 +10,7 @@
   "calendar_complete": false,
   "review_status": "partial",
   "supersedes_version": "nse_cm_2024_v1_partial",
-  "change_record": "Supersedes nse_cm_2024_v1_partial with directly archived primary NSE circulars: CMTR/60338.zip (Jan 22 closure), MSD/60340 (withdrawing MSD/59999, 60300, 60318; Jan 20 regular Saturday session), MSD/60677 (Mar 2 DR split session), MSD/61893 (May 18 DR split session), and CMTR/64960 (Nov 20 Maharashtra Assembly Elections closure). Remains calendar_complete=false because an exhaustive sweep of all other 2024 NSE CMTR/MSD circulars has not been completed.",
+  "change_record": "Supersedes nse_cm_2024_v1_partial with directly archived primary NSE circulars: CMTR/60338.zip (Jan 22 closure), MSD/60340 (withdrawing MSD/59999, 60300, 60318; Jan 20 regular Saturday session), MSD/60677 (Mar 2 DR split session), CMTR/61302 (Mar 26-28 DR-site live trading at normal market timings), MSD/61893 (May 18 DR split session), and CMTR/64960 (Nov 20 Maharashtra Assembly Elections closure). Remains calendar_complete=false because an exhaustive sweep of all other 2024 NSE CMTR/MSD circulars has not been completed.",
   "sources": [
     {
       "source_id": "nse_cmtr_59722",
@@ -71,6 +71,21 @@
       "sha256": "04b67f39314bae95672d86497c28cbed6cea698ad6f029ba47ef74feb9f6da91",
       "review_status": "verified",
       "notes": "Split Saturday DR session: Session 1 Primary 09:15-10:00 IST (bar-starts 09:15-09:55), Session 2 DR 11:30-12:30 IST (bar-starts 11:30-12:25). Total 21 bars."
+    },
+    {
+      "source_id": "nse_cmtr_61302",
+      "source_url": "https://nsearchives.nseindia.com/content/circulars/CMTR61302.pdf",
+      "title": "Live trading sessions from Disaster Recovery (DR) site",
+      "circular_ref": "NSE/CMTR/61302 (Circular Ref. No: 43/2024)",
+      "published_on": "2024-03-22",
+      "retrieved_at_utc": "2027-01-02T15:10:22.224729+00:00",
+      "covered_from": "2024-03-26",
+      "covered_to": "2024-03-28",
+      "exchange_segment": "Capital Market",
+      "timezone": "Asia/Kolkata",
+      "sha256": "cf567916ff09978c84a13499fd3c8d554fcbe1b13dc825e1a13b00ddb735721d",
+      "review_status": "verified",
+      "notes": "Confirmed directly from CMTR61302.pdf: live trading from DR site 2024-03-26..2024-03-28 'As per normal market timings' (09:15-15:30 IST; bar-starts 09:15-15:25). March 23 was mock only; April 01 returned to Primary site. Archived: docs/evidence/calendars/CMTR61302.pdf."
     },
     {
       "source_id": "nse_cmtr_61518",
@@ -173,6 +188,36 @@
     },
     {"trading_date": "2024-03-08", "day_type": "exchange_holiday", "reason": "Mahashivratri", "source_refs": ["nse_cmtr_59722"], "is_verified": true},
     {"trading_date": "2024-03-25", "day_type": "exchange_holiday", "reason": "Holi", "source_refs": ["nse_cmtr_59722"], "is_verified": true},
+    {
+      "trading_date": "2024-03-26",
+      "day_type": "regular_trading_day",
+      "reason": "Live trading session from Disaster Recovery (DR) site as per normal market timings",
+      "source_refs": ["nse_cmtr_61302"],
+      "continuous_start": "09:15:00",
+      "continuous_end": "15:25:00",
+      "expected_schedule_id": "nse_eq_pre_cas_v2",
+      "is_verified": true
+    },
+    {
+      "trading_date": "2024-03-27",
+      "day_type": "regular_trading_day",
+      "reason": "Live trading session from Disaster Recovery (DR) site as per normal market timings",
+      "source_refs": ["nse_cmtr_61302"],
+      "continuous_start": "09:15:00",
+      "continuous_end": "15:25:00",
+      "expected_schedule_id": "nse_eq_pre_cas_v2",
+      "is_verified": true
+    },
+    {
+      "trading_date": "2024-03-28",
+      "day_type": "regular_trading_day",
+      "reason": "Live trading session from Disaster Recovery (DR) site as per normal market timings",
+      "source_refs": ["nse_cmtr_61302"],
+      "continuous_start": "09:15:00",
+      "continuous_end": "15:25:00",
+      "expected_schedule_id": "nse_eq_pre_cas_v2",
+      "is_verified": true
+    },
     {"trading_date": "2024-03-29", "day_type": "exchange_holiday", "reason": "Good Friday", "source_refs": ["nse_cmtr_59722"], "is_verified": true},
     {"trading_date": "2024-04-11", "day_type": "exchange_holiday", "reason": "Id-Ul-Fitr (Ramadan Eid)", "source_refs": ["nse_cmtr_59722"], "is_verified": true},
     {"trading_date": "2024-04-17", "day_type": "exchange_holiday", "reason": "Shri Ram Navmi", "source_refs": ["nse_cmtr_59722"], "is_verified": true},
