@@ -925,10 +925,7 @@ class TradingCalendarSnapshot:
         else:
             date_confirmed = cas_eligible is not None and (
                 historical_cas_eligibility_confirmed
-                or (
-                    cas_eligible_as_of_date is not None
-                    and cas_eligible_as_of_date == trading_date
-                )
+                or (cas_eligible_as_of_date is not None and cas_eligible_as_of_date == trading_date)
             )
             if date_confirmed and not cas_eligible:
                 eligibility_status = "CONFIRMED_NOT_ELIGIBLE"
