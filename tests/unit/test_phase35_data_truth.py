@@ -656,7 +656,9 @@ def test_snapshot_preserves_unassessed_date_ranges_as_strings() -> None:
 def test_current_bod_cas_status_is_not_market_replay_identity(tmp_path: Path) -> None:
     row = ["2026-12-07T09:15:00+05:30", 100.0, 101.0, 99.0, 100.5, 500]
     mp_a, _, raw_a = _make_fixture(tmp_path, [row], name="bod_eligible")
-    mp_b, _, raw_b = _make_fixture(tmp_path, [row], name="bod_missing")
+    mp_b, _, raw_b = _make_fixture(
+        tmp_path, [row], name="bod_missing", extra_top={"tag": "second-delivery"}
+    )
 
     payload_b = json.loads(mp_b.read_text(encoding="utf-8"))
     # Keep the historical CAS boolean and effective date identical. Only the
