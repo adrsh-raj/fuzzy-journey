@@ -207,6 +207,15 @@ def test_shortened_session_weekend_rule_coverage_bounds_and_version_change() -> 
         coverage_end=date(2026, 7, 10),
         timezone="Asia/Kolkata",
         sources=(src,),
+        schedule_windows=(
+            ScheduleWindowRef(
+                schedule_id="nse_regular_synth_v1",
+                version="2.0",
+                effective_from=date(2026, 7, 1),
+                effective_to=date(2026, 7, 10),
+                source_refs=("synth_src",),
+            ),
+        ),
         day_rules={
             date(2026, 7, 4): CalendarDayRule(  # Saturday special session (synthetic)
                 trading_date=date(2026, 7, 4),
@@ -265,6 +274,15 @@ def test_shortened_session_weekend_rule_coverage_bounds_and_version_change() -> 
         coverage_end=date(2026, 7, 10),
         timezone="Asia/Kolkata",
         sources=(src,),
+        schedule_windows=(
+            ScheduleWindowRef(
+                schedule_id="nse_regular_synth_v2",
+                version="2.1",
+                effective_from=date(2026, 7, 1),
+                effective_to=date(2026, 7, 10),
+                source_refs=("synth_src",),
+            ),
+        ),
         day_rules={
             date(2026, 7, 6): CalendarDayRule(
                 trading_date=date(2026, 7, 6),
