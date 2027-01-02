@@ -1,4 +1,4 @@
-"""Verify package modules import cleanly and Phase 4+ modules remain placeholders."""
+"""Verify package modules import cleanly and Phase 5+ modules remain placeholders."""
 
 from __future__ import annotations
 
@@ -37,6 +37,10 @@ PACKAGE_MODULES = (
     "fuzzy_journey.features.indicators.returns",
     "fuzzy_journey.features.indicators.volatility",
     "fuzzy_journey.signals",
+    "fuzzy_journey.signals.config",
+    "fuzzy_journey.signals.models",
+    "fuzzy_journey.signals.firewall",
+    "fuzzy_journey.signals.engine",
     "fuzzy_journey.backtest",
     "fuzzy_journey.evaluation",
     "fuzzy_journey.human_review",
@@ -44,7 +48,6 @@ PACKAGE_MODULES = (
 )
 
 PLACEHOLDER_MODULES = (
-    "fuzzy_journey.signals",
     "fuzzy_journey.backtest",
     "fuzzy_journey.evaluation",
     "fuzzy_journey.human_review",

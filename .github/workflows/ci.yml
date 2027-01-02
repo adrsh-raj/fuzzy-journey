@@ -100,11 +100,15 @@ jobs:
               "fuzzy_journey.features.indicators.returns",
               "fuzzy_journey.features.indicators.volatility",
               "fuzzy_journey.signals",
+              "fuzzy_journey.signals.config",
+              "fuzzy_journey.signals.models",
+              "fuzzy_journey.signals.firewall",
+              "fuzzy_journey.signals.engine",
               "fuzzy_journey.backtest",
               "fuzzy_journey.evaluation",
               "fuzzy_journey.human_review",
               "fuzzy_journey.reporting",
           ):
               importlib.import_module(name)
-          print("All 40 packaged modules imported successfully from built wheel.")
+          print("All 44 packaged modules imported successfully from built wheel.")
           '
