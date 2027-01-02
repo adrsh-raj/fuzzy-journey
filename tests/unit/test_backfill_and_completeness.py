@@ -29,6 +29,7 @@ from fuzzy_journey.data.validation import (
     CalendarDayRule,
     CalendarDayType,
     CalendarSourceRef,
+    ScheduleWindowRef,
     MissingBarReason,
     TradingCalendarSnapshot,
     evaluate_completeness,
@@ -147,6 +148,15 @@ def _verified_snapshot(start: date, end: date, *, complete: bool = True) -> Trad
         coverage_end=end,
         timezone="Asia/Kolkata",
         sources=(src,),
+        schedule_windows=(
+            ScheduleWindowRef(
+                schedule_id="synth_regular_session",
+                version="2.0",
+                effective_from=start,
+                effective_to=end,
+                source_refs=("synth_cal",),
+            ),
+        ),
         day_rules={
             date(2026, 7, 2): CalendarDayRule(
                 trading_date=date(2026, 7, 2),
@@ -361,6 +371,8 @@ def test_completeness_strict_seven_point_gate_and_taxonomy(tmp_path: Path) -> No
         delisting_date=None,
         verified=True,
         source="SYNTHETIC TEST FIXTURE",
+        source_sha256=SYNTH_SHA,
+        retrieved_at_utc="2027-01-01T00:00:00+00:00",
     )
     candles_ok = _canonical_day(date(2026, 7, 1), zero_volume_times={time(10, 0)}) + _canonical_day(
         date(2026, 7, 3)
