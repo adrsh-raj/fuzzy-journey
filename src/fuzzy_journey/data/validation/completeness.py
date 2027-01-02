@@ -465,11 +465,7 @@ def evaluate_completeness(
             reason_counts[MissingBarReason.QUARANTINED.value] += day_quarantined_count
 
         day_reasons: list[str] = []
-        active_state = (
-            lifecycle.is_active_on(day)
-            if lifecycle is not None and lifecycle_key_matches
-            else None
-        )
+        active_state = lifecycle.is_active_on(day) if lifecycle is not None and lifecycle_key_matches else None
         if active_state is None:
             unassessed_days.append(day)
             day_reasons.append(MissingBarReason.UNKNOWN.value)
@@ -575,8 +571,7 @@ def evaluate_completeness(
                     observed_valid_closing_auction_bars=cas_obs_count,
                     missing_closing_auction_bars=0,
                     unassessed_cas_observation_count=(
-                        cas_obs_count
-                        + len(unclassified_extended_by_date.get(day, set()))
+                        cas_obs_count + len(unclassified_extended_by_date.get(day, set()))
                     ),
                     unexpected_observation_count=0,
                     zero_volume_valid_bars=zv,
@@ -671,16 +666,12 @@ def evaluate_completeness(
         unclassified_set = unclassified_extended_by_date.get(day, set())
         cas_eligibility_unassessed = resolved.eligibility_status == "NOT_ASSESSED"
         unassessed_cas_count = (
-            len(observed_cas_set) + len(unclassified_set)
-            if cas_eligibility_unassessed
-            else 0
+            len(observed_cas_set) + len(unclassified_set) if cas_eligibility_unassessed else 0
         )
         unexpected_observations = observed_set - expected_continuous_set
         if not cas_eligibility_unassessed:
             unexpected_observations = (
-                unexpected_observations
-                | (observed_cas_set - expected_cas_set)
-                | unclassified_set
+                unexpected_observations | (observed_cas_set - expected_cas_set) | unclassified_set
             )
         elif unassessed_cas_count:
             day_reasons.append(MissingBarReason.SPECIAL_SESSION_RULE.value)
@@ -701,12 +692,9 @@ def evaluate_completeness(
             day_reasons.append(MissingBarReason.ZERO_VOLUME_VALID.value)
             reason_counts[MissingBarReason.ZERO_VOLUME_VALID.value] += zv
 
-        missing_continuous_slots = [
-            slot for slot in expected_slots if slot not in observed_set
-        ]
+        missing_continuous_slots = [slot for slot in expected_slots if slot not in observed_set]
         missing_cas_slots = [
-            slot for slot in resolved.closing_auction_slots_ist
-            if slot not in observed_cas_set
+            slot for slot in resolved.closing_auction_slots_ist if slot not in observed_cas_set
         ]
         missing_slots = [*missing_continuous_slots, *missing_cas_slots]
         expected_cas_count = len(expected_cas_set)
@@ -792,8 +780,7 @@ def evaluate_completeness(
         blocking_reasons.append("UNKNOWN_GAPS_PRESENT")
 
     all_expected_no_bar = total_expected > 0 and all(
-        r.provider_no_bar_count
-        == (r.expected_continuous_bars + r.expected_closing_auction_bars)
+        r.provider_no_bar_count == (r.expected_continuous_bars + r.expected_closing_auction_bars)
         for r in session_rows
         if (r.expected_continuous_bars + r.expected_closing_auction_bars) > 0
     )
@@ -892,9 +879,7 @@ def write_completeness_report(
         target_json = json_path
         if target_json.exists() and target_json.read_bytes() != encoded_json:
             suffix = hashlib.sha256(encoded_json).hexdigest()[:16]
-            target_json = target_json.with_name(
-                f"{target_json.stem}_{suffix}{target_json.suffix}"
-            )
+            target_json = target_json.with_name(f"{target_json.stem}_{suffix}{target_json.suffix}")
         _write_once_bytes(target_json, encoded_json)
         digest = hashlib.sha256(encoded_json).hexdigest()
         _write_once_bytes(
