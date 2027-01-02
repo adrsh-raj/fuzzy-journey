@@ -37,6 +37,11 @@ from fuzzy_journey.config.settings import (
     validate_upstox_base_url,
     validate_upstox_instruments_url,
 )
+from fuzzy_journey.data.instruments.index_master import (
+    parse_index_master,
+    resolve_index_instrument_by_key,
+    validate_nse_index_instrument_key_format,
+)
 from fuzzy_journey.data.instruments.master import (
     InstrumentResolutionError,
     parse_instrument_master,
@@ -45,8 +50,15 @@ from fuzzy_journey.data.instruments.master import (
     validate_nse_eq_instrument_key_format,
 )
 from fuzzy_journey.data.models import (
+    INDEX_VOLUME_OBSERVED_POSITIVE,
+    INDEX_VOLUME_OMITTED,
+    INDEX_VOLUME_PROVIDER_ZERO_PLACEHOLDER,
     CandleRecord,
     HistoricalFetchResult,
+    IndexCandleRecord,
+    IndexHistoricalFetchResult,
+    IndexInstrumentFetchResult,
+    IndexInstrumentRecord,
     InstrumentFetchResult,
     InstrumentRecord,
     ProviderMetadata,
@@ -596,3 +608,229 @@ class UpstoxProvider:
             to_date=to_date.isoformat(),
             raw_timestamps=raw_timestamps,
         )
+
+    def get_index_instruments(self) -> IndexInstrumentFetchResult:
+        """Download and parse the public Upstox BOD master for ``NSE_INDEX/INDEX/NSE`` only."""
+        response = self._request_with_retries(
+            self._instruments_url,
+            headers={"Accept": "application/gzip, application/json"},
+            context="Upstox index master fetch",
+            max_response_bytes=self._max_instrument_response_bytes,
+        )
+        downloaded_at = _require_utc_iso_timestamp(self._now(), context="Upstox index master fetch")
+        raw_body = response.content
+        indices, total_raw = parse_index_master(
+            raw_body,
+            source_url=self._instruments_url,
+            downloaded_at=downloaded_at,
+        )
+        return IndexInstrumentFetchResult(
+            instruments=indices,
+            raw_body=raw_body,
+            http_status=response.status_code,
+            downloaded_at_utc=downloaded_at,
+            source_url=self._instruments_url,
+            total_raw_records=total_raw,
+        )
+
+    def get_index_historical_candles(
+        self,
+        *,
+        instrument_key: str,
+        interval: str,
+        from_date: date,
+        to_date: date,
+        indices: Sequence[IndexInstrumentRecord] | None = None,
+    ) -> IndexHistoricalFetchResult:
+        """Fetch bounded 5-minute historical price bars for a verified ``NSE_INDEX`` key."""
+        unit, api_interval = validate_index_historical_request(
+            instrument_key=instrument_key,
+            interval=interval,
+            from_date=from_date,
+            to_date=to_date,
+        )
+        if self._access_token is None or not self._access_token.get_secret_value().strip():
+            raise AuthenticationError(
+                "Upstox bearer token is missing. Set UPSTOX_ANALYTICS_TOKEN or "
+                "UPSTOX_ACCESS_TOKEN in your local environment before historical fetches."
+            )
+
+        catalog = indices if indices is not None else self.get_index_instruments().instruments
+        try:
+            verified = resolve_index_instrument_by_key(instrument_key, catalog)
+        except InstrumentResolutionError as exc:
+            raise ProviderContractError(str(exc)) from exc
+
+        encoded_key = quote(verified.instrument_key, safe="")
+        endpoint_path = (
+            f"/v3/historical-candle/{encoded_key}/{unit}/{api_interval}/"
+            f"{to_date.isoformat()}/{from_date.isoformat()}"
+        )
+        url = f"{self._base_url}{endpoint_path}"
+        headers = {
+            "Accept": "application/json",
+            "Authorization": f"Bearer {self._access_token.get_secret_value()}",
+        }
+        response = self._request_with_retries(
+            url,
+            headers=headers,
+            context="Upstox V3 historical index candle fetch",
+            max_response_bytes=self._max_historical_response_bytes,
+        )
+        retrieved_at = _require_utc_iso_timestamp(
+            self._now(), context="Upstox V3 historical index candle fetch"
+        )
+        raw_body = response.content
+        candles, raw_timestamps = parse_index_historical_response(raw_body)
+        return IndexHistoricalFetchResult(
+            candles=candles,
+            raw_body=raw_body,
+            http_status=response.status_code,
+            retrieved_at_utc=retrieved_at,
+            endpoint_identifier=UPSTOX_HISTORICAL_ENDPOINT_TEMPLATE,
+            instrument_key=verified.instrument_key,
+            interval=interval.strip(),
+            from_date=from_date.isoformat(),
+            to_date=to_date.isoformat(),
+            raw_timestamps=raw_timestamps,
+        )
+
+
+def validate_index_historical_request(
+    *,
+    instrument_key: str,
+    interval: str,
+    from_date: date,
+    to_date: date,
+) -> tuple[str, str]:
+    """Validate Upstox V3 historical request parameters for ``NSE_INDEX`` series."""
+    try:
+        validate_nse_index_instrument_key_format(instrument_key)
+    except InstrumentResolutionError as exc:
+        raise ProviderContractError(str(exc)) from exc
+    if interval.strip() != "5m":
+        raise ProviderContractError("Only interval '5m' is supported.")
+    if from_date > to_date:
+        raise ProviderContractError(
+            f"from_date ({from_date.isoformat()}) exceeds to_date ({to_date.isoformat()})."
+        )
+    if from_date < UPSTOX_MIN_MINUTE_HISTORY_DATE:
+        raise ProviderContractError(
+            f"Upstox minute historical data starts {UPSTOX_MIN_MINUTE_HISTORY_DATE.isoformat()}."
+        )
+    if to_date >= _add_one_calendar_month(from_date):
+        raise ProviderContractError(
+            "Upstox 5-minute requests are limited to a maximum one-month window per request."
+        )
+    return "minutes", "5"
+
+
+def parse_index_historical_response(
+    raw_body: bytes,
+) -> tuple[tuple[IndexCandleRecord, ...], tuple[str, ...]]:
+    """Parse an Upstox V3 index candle payload without fabricating share volume or OI.
+
+    Upstox returns literal ``0`` placeholders for index volume and open interest
+    (verified live on ``NSE_INDEX|Nifty 50`` 2027-01-01). Zero placeholders and
+    omitted/null values both normalize to ``None`` with explicit availability tags;
+    positive values (if ever emitted) are preserved verbatim for audit.
+    """
+    try:
+        payload = json.loads(
+            raw_body.decode("utf-8"),
+            parse_constant=lambda token: (_ for _ in ()).throw(
+                ValueError(f"Invalid JSON constant {token}")
+            ),
+        )
+    except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
+        raise ProviderContractError(f"Malformed historical index JSON response: {exc}") from exc
+
+    if not isinstance(payload, Mapping):
+        raise ProviderContractError("Historical index response root must be a JSON object.")
+    if payload.get("status") != "success":
+        raise ProviderContractError("Historical index response status is not 'success'.")
+    data = payload.get("data")
+    if not isinstance(data, Mapping):
+        raise ProviderContractError("Historical index response missing 'data' object.")
+    raw_candles = data.get("candles")
+    if not isinstance(raw_candles, list):
+        raise ProviderContractError("Historical index response missing 'data.candles' array.")
+
+    candles: list[IndexCandleRecord] = []
+    raw_timestamps: list[str] = []
+    for index, row in enumerate(raw_candles):
+        if not isinstance(row, list) or len(row) < 5:
+            raise ProviderContractError(
+                f"Index candle row {index} must be an array with at least 5 elements."
+            )
+        raw_ts = row[0]
+        if not isinstance(raw_ts, str) or not raw_ts.strip():
+            raise ProviderContractError(
+                f"Index candle row {index} timestamp must be a non-empty string."
+            )
+        try:
+            parsed_ts = datetime.fromisoformat(raw_ts.strip())
+        except ValueError as exc:
+            raise ProviderContractError(
+                f"Index candle row {index} has unparseable ISO timestamp."
+            ) from exc
+        if parsed_ts.tzinfo is None or parsed_ts.utcoffset() is None:
+            raise ProviderContractError(
+                f"Index candle row {index} timestamp must include a timezone offset."
+            )
+
+        open_price = _require_number(row[1], field_name="open", row_index=index)
+        high_price = _require_number(row[2], field_name="high", row_index=index)
+        low_price = _require_number(row[3], field_name="low", row_index=index)
+        close_price = _require_number(row[4], field_name="close", row_index=index)
+
+        raw_vol = row[5] if len(row) >= 6 else None
+        if raw_vol is None:
+            volume_val: int | None = None
+            vol_avail = INDEX_VOLUME_OMITTED
+        else:
+            parsed_vol = _require_int(raw_vol, field_name="volume", row_index=index)
+            if parsed_vol < 0:
+                raise ProviderContractError(
+                    f"Index candle row {index} volume must be non-negative."
+                )
+            if parsed_vol == 0:
+                volume_val = None
+                vol_avail = INDEX_VOLUME_PROVIDER_ZERO_PLACEHOLDER
+            else:
+                volume_val = parsed_vol
+                vol_avail = INDEX_VOLUME_OBSERVED_POSITIVE
+
+        raw_oi = row[6] if len(row) >= 7 else None
+        if raw_oi is None:
+            oi_val: int | None = None
+            oi_avail = INDEX_VOLUME_OMITTED
+        else:
+            parsed_oi = _require_int(raw_oi, field_name="open_interest", row_index=index)
+            if parsed_oi < 0:
+                raise ProviderContractError(
+                    f"Index candle row {index} open_interest must be non-negative."
+                )
+            if parsed_oi == 0:
+                oi_val = None
+                oi_avail = INDEX_VOLUME_PROVIDER_ZERO_PLACEHOLDER
+            else:
+                oi_val = parsed_oi
+                oi_avail = INDEX_VOLUME_OBSERVED_POSITIVE
+
+        raw_timestamps.append(raw_ts.strip())
+        candles.append(
+            IndexCandleRecord(
+                timestamp=parsed_ts,
+                open=open_price,
+                high=high_price,
+                low=low_price,
+                close=close_price,
+                volume=volume_val,
+                open_interest=oi_val,
+                volume_availability=vol_avail,
+                oi_availability=oi_avail,
+            )
+        )
+
+    return tuple(candles), tuple(raw_timestamps)
