@@ -132,4 +132,11 @@ Never report an unrun test as passed. Never weaken or delete a test to achieve a
   4. The CSV-only CLI test receives non-JSON stdout; inspect CLI stderr/exit and fix the underlying failure, not the test.
 - A new CI run `53254213351` is in progress for current head `f05f4c5f763e0e64219d7c978798ffe25cce09cd`. It has not yet been verified.
 - Do not claim the remediation is complete. No all-green exact-head CI has been obtained for the current remediation.
-- Next action after reconnect: fetch PR #8 head; inspect run `53254213351`; retrieve full pytest diagnostics; fix remaining status/lifecycle/CLI failures; rerun full CI; then update this checkpoint with exact test totals and wheel/import result.
+- Follow-up after reconnect (2027-01-02):
+  - Confirmed PR #8 is still open, Draft and unmerged.
+  - Confirmed current branch head before this follow-up was `f05f4c5f763e0e64219d7c978798ffe25cce09cd`.
+  - Inspected CI run `53254213351`: Ruff lint and format passed; MyPy failed because `cas_start` / `cas_end` were re-annotated in the schedule-window branch (`no-redef`); pytest and wheel checks were skipped.
+  - Corrected the duplicate annotations by assigning `None` without re-annotating in `calendar.py`.
+  - Fix commit: `708820fe8582bd1f240c299ca3c4e2cd400b132c`.
+  - This commit has not yet been verified by an exact-head CI run. No tests are claimed passed for this commit.
+- Next action: inspect exact-head CI for `708820fe8582bd1f240c299ca3c4e2cd400b132c`; then resolve the remaining previously observed lifecycle/status/CLI regression failures. Keep the PR Draft and unmerged.
