@@ -112,7 +112,11 @@ class InstrumentLifecycle:
             retrieved = datetime.fromisoformat(normalized)
         except (ValueError, TypeError):
             return False
-        return retrieved.tzinfo is not None and retrieved.utcoffset() is not None
+        return (
+            retrieved.tzinfo is not None
+            and retrieved.utcoffset() is not None
+            and retrieved.utcoffset().total_seconds() == 0
+        )
 
     def is_active_on(self, trading_date: date) -> bool | None:
         """Return activity only where verified lifecycle evidence covers the date.
