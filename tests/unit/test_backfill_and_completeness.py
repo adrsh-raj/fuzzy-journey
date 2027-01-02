@@ -560,7 +560,8 @@ def test_report_completeness_cli_offline_fails_closed_with_partial_calendar(
     )
     assert proc.returncode == 1
     payload = json.loads(proc.stdout)
-    assert payload["final_status"] == "INCOMPLETE"
+    # A pending Muhurat session cannot be treated as a missing regular session.
+    assert payload["final_status"] == "NOT_ASSESSED"
     assert "INSTRUMENT_LIFECYCLE_UNVERIFIED" in payload["blocking_reasons"]
     assert any("PENDING_SESSION_DATES" in r for r in payload["blocking_reasons"])
     assert (tmp_path / "out.json.sha256").is_file()
@@ -598,6 +599,8 @@ def test_closed_date_canonical_observations_block_complete() -> None:
         listing_date=date(2020, 1, 1),
         verified=True,
         source="SYNTHETIC TEST FIXTURE",
+        source_sha256=SYNTH_SHA,
+        retrieved_at_utc="2027-01-01T00:00:00+00:00",
     )
     candles = (
         _canonical_day(date(2026, 7, 1))
@@ -626,6 +629,8 @@ def test_lifecycle_identity_and_unknown_listing_boundary_block_complete() -> Non
         listing_date=date(2020, 1, 1),
         verified=True,
         source="SYNTHETIC TEST FIXTURE",
+        source_sha256=SYNTH_SHA,
+        retrieved_at_utc="2027-01-01T00:00:00+00:00",
     )
     mismatch_report = evaluate_completeness(
         instrument_key=RELIANCE.instrument_key,
@@ -645,6 +650,8 @@ def test_lifecycle_identity_and_unknown_listing_boundary_block_complete() -> Non
         delisting_date=date(2027, 1, 1),
         verified=True,
         source="SYNTHETIC TEST FIXTURE",
+        source_sha256=SYNTH_SHA,
+        retrieved_at_utc="2027-01-01T00:00:00+00:00",
     )
     unknown_report = evaluate_completeness(
         instrument_key=RELIANCE.instrument_key,
@@ -667,6 +674,8 @@ def test_unexpected_in_session_grid_observations_block_complete() -> None:
         listing_date=date(2020, 1, 1),
         verified=True,
         source="SYNTHETIC TEST FIXTURE",
+        source_sha256=SYNTH_SHA,
+        retrieved_at_utc="2027-01-01T00:00:00+00:00",
     )
     candles = (
         _canonical_day(date(2026, 7, 1))
