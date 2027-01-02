@@ -570,3 +570,126 @@ def test_backfill_cli_dry_run_offline() -> None:
     parsed = json.loads(proc.stdout)
     assert parsed["mode"] == "dry_run"
     assert parsed["chunk_count"] == 3
+
+
+@pytest.mark.unit
+def test_closed_date_canonical_observations_block_complete() -> None:
+    snap = _verified_snapshot(date(2026, 7, 1), date(2026, 7, 3), complete=True)
+    lifecycle = InstrumentLifecycle(
+        instrument_key=RELIANCE.instrument_key,
+        listing_date=date(2020, 1, 1),
+        verified=True,
+        source="SYNTHETIC TEST FIXTURE",
+    )
+    candles = (
+        _canonical_day(date(2026, 7, 1))
+        + _canonical_day(date(2026, 7, 2))
+        + _canonical_day(date(2026, 7, 3))
+    )
+    report = evaluate_completeness(
+        instrument_key=RELIANCE.instrument_key,
+        interval="5m",
+        from_date=date(2026, 7, 1),
+        to_date=date(2026, 7, 3),
+        candles=candles,
+        calendar_snapshot=snap,
+        lifecycle=lifecycle,
+    )
+    assert report.final_status == "INCOMPLETE"
+    assert any("CANONICAL_OBSERVATIONS_ON_CLOSED_DATE" in r for r in report.blocking_reasons)
+
+
+@pytest.mark.unit
+def test_lifecycle_identity_and_unknown_listing_boundary_block_complete() -> None:
+    snap = _verified_snapshot(date(2026, 7, 1), date(2026, 7, 3), complete=True)
+    candles = _canonical_day(date(2026, 7, 1)) + _canonical_day(date(2026, 7, 3))
+    mismatched = InstrumentLifecycle(
+        instrument_key="NSE_EQ|INE999Z01010",
+        listing_date=date(2020, 1, 1),
+        verified=True,
+        source="SYNTHETIC TEST FIXTURE",
+    )
+    mismatch_report = evaluate_completeness(
+        instrument_key=RELIANCE.instrument_key,
+        interval="5m",
+        from_date=date(2026, 7, 1),
+        to_date=date(2026, 7, 3),
+        candles=candles,
+        calendar_snapshot=snap,
+        lifecycle=mismatched,
+    )
+    assert mismatch_report.final_status != "COMPLETE"
+    assert any("LIFECYCLE_INSTRUMENT_KEY_MISMATCH" in r for r in mismatch_report.blocking_reasons)
+
+    unknown_listing = InstrumentLifecycle(
+        instrument_key=RELIANCE.instrument_key,
+        listing_date=None,
+        delisting_date=date(2027, 1, 1),
+        verified=True,
+        source="SYNTHETIC TEST FIXTURE",
+    )
+    unknown_report = evaluate_completeness(
+        instrument_key=RELIANCE.instrument_key,
+        interval="5m",
+        from_date=date(2026, 7, 1),
+        to_date=date(2026, 7, 3),
+        candles=candles,
+        calendar_snapshot=snap,
+        lifecycle=unknown_listing,
+    )
+    assert unknown_report.final_status == "NOT_ASSESSED"
+    assert "LIFECYCLE_BOUNDARY_NOT_ASSESSED" in unknown_report.blocking_reasons
+
+
+@pytest.mark.unit
+def test_unexpected_in_session_grid_observations_block_complete() -> None:
+    snap = _verified_snapshot(date(2026, 7, 1), date(2026, 7, 3), complete=True)
+    lifecycle = InstrumentLifecycle(
+        instrument_key=RELIANCE.instrument_key,
+        listing_date=date(2020, 1, 1),
+        verified=True,
+        source="SYNTHETIC TEST FIXTURE",
+    )
+    candles = (
+        _canonical_day(date(2026, 7, 1))
+        + _canonical_day(date(2026, 7, 1), start=time(15, 30), end=time(15, 30))
+        + _canonical_day(date(2026, 7, 3))
+    )
+    report = evaluate_completeness(
+        instrument_key=RELIANCE.instrument_key,
+        interval="5m",
+        from_date=date(2026, 7, 1),
+        to_date=date(2026, 7, 3),
+        candles=candles,
+        calendar_snapshot=snap,
+        lifecycle=lifecycle,
+    )
+    assert report.final_status == "INCOMPLETE"
+    assert any("UNEXPECTED_CANONICAL_OBSERVATIONS" in r for r in report.blocking_reasons)
+
+
+@pytest.mark.unit
+def test_no_data_status_does_not_mask_other_blocking_reasons() -> None:
+    from types import SimpleNamespace
+
+    snap = _verified_snapshot(date(2026, 7, 1), date(2026, 7, 3), complete=True)
+    no_data_chunk = SimpleNamespace(
+        instrument_key=RELIANCE.instrument_key,
+        interval="5m",
+        from_date="2026-07-01",
+        to_date="2026-07-03",
+        status="SUCCEEDED_NO_DATA",
+        last_raw_sha256="a" * 64,
+    )
+    report = evaluate_completeness(
+        instrument_key=RELIANCE.instrument_key,
+        interval="5m",
+        from_date=date(2026, 7, 1),
+        to_date=date(2026, 7, 3),
+        candles=(),
+        calendar_snapshot=snap,
+        lifecycle=None,
+        chunks=(no_data_chunk,),
+    )
+    assert report.final_status == "NOT_ASSESSED"
+    assert "INSTRUMENT_LIFECYCLE_UNVERIFIED" in report.blocking_reasons
