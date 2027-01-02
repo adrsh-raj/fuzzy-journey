@@ -1,5 +1,75 @@
-"""Signal engine package placeholder (Phase 4).
+"""Phase 4 deterministic rule-based signal engine and explanations (no ML, no execution)."""
 
-Not implemented in Phase 0. No trading signals or setup detectors exist in this
-phase.
-"""
+from fuzzy_journey.signals.config import (
+    DEFAULT_ALLOWED_PRICE_BASES,
+    FIREWALL_POLICY_VERSION,
+    SIGNAL_CONFIG_HASH_VERSION,
+    SIGNAL_ENGINE_VERSION,
+    SIGNAL_SCHEMA_VERSION,
+    SignalRuleConfig,
+    default_draft_rule_config,
+)
+from fuzzy_journey.signals.engine import SignalEngine, evaluate_signal_batch
+from fuzzy_journey.signals.firewall import FirewallResult, evaluate_data_quality_firewall
+from fuzzy_journey.signals.models import (
+    REQUIRED_BAR_DURATION,
+    REQUIRED_SIGNAL_INTERVAL,
+    SIGNAL_DISCLAIMER,
+    ConfidenceAssessment,
+    DataQualityContext,
+    InvalidationCondition,
+    SignalAction,
+    SignalBatchResult,
+    SignalBatchSummary,
+    SignalExplanation,
+    SignalInputError,
+    SignalLifecycleState,
+    SignalRecord,
+    build_signal_record,
+    compute_replay_digest,
+    compute_signal_id,
+    validate_five_minute_bar_contract,
+)
+from fuzzy_journey.signals.store import (
+    SIGNAL_STORE_SCHEMA_VERSION,
+    SignalAppendSummary,
+    SignalStore,
+    SignalStoreError,
+    SQLiteSignalStore,
+)
+
+__all__ = [
+    "DEFAULT_ALLOWED_PRICE_BASES",
+    "FIREWALL_POLICY_VERSION",
+    "REQUIRED_BAR_DURATION",
+    "REQUIRED_SIGNAL_INTERVAL",
+    "SIGNAL_CONFIG_HASH_VERSION",
+    "SIGNAL_DISCLAIMER",
+    "SIGNAL_ENGINE_VERSION",
+    "SIGNAL_SCHEMA_VERSION",
+    "SIGNAL_STORE_SCHEMA_VERSION",
+    "ConfidenceAssessment",
+    "DataQualityContext",
+    "FirewallResult",
+    "InvalidationCondition",
+    "SQLiteSignalStore",
+    "SignalAction",
+    "SignalAppendSummary",
+    "SignalBatchResult",
+    "SignalBatchSummary",
+    "SignalEngine",
+    "SignalExplanation",
+    "SignalInputError",
+    "SignalLifecycleState",
+    "SignalRecord",
+    "SignalRuleConfig",
+    "SignalStore",
+    "SignalStoreError",
+    "build_signal_record",
+    "compute_replay_digest",
+    "compute_signal_id",
+    "default_draft_rule_config",
+    "evaluate_data_quality_firewall",
+    "evaluate_signal_batch",
+    "validate_five_minute_bar_contract",
+]
