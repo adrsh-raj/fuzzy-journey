@@ -906,6 +906,8 @@ class TradingCalendarSnapshot:
         cont_end = window_continuous_end
         window_cas_start: time | None = None
         window_cas_end: time | None = None
+        cas_start: time | None = None
+        cas_end: time | None = None
         cas_continuous_start = window.cas_continuous_start
         cas_continuous_end = window.cas_continuous_end
         eligibility_status: str
