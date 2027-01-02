@@ -47,7 +47,7 @@ from fuzzy_journey.data.validation.schedules import (
     SESSION_CLASSIFICATION_VERSION,
 )
 
-COMPLETENESS_REPORT_SCHEMA_VERSION = "1.0"
+COMPLETENESS_REPORT_SCHEMA_VERSION = "1.1"
 _FAILED_CHUNK_STATUSES = frozenset({"FAILED_RETRYABLE", "FAILED_PERMANENT"})
 _NO_DATA_CHUNK_STATUS = "SUCCEEDED_NO_DATA"
 _SUCCEEDED_CHUNK_STATUS = "SUCCEEDED"
@@ -192,7 +192,7 @@ class CompletenessReport:
     last_valid_bar_utc: str | None
     completeness_ratio: float | None
     unassessed_date_ranges: tuple[str, ...]
-    evidence_manifest_hashes: tuple[str, ...]
+    source_raw_artifact_sha256s: tuple[str, ...]
     reason_counts: dict[str, int]
     sessions: tuple[SessionCompletenessRow, ...]
     final_status: str  # "COMPLETE" | "INCOMPLETE" | "NOT_ASSESSED" | "NO_DATA"
@@ -229,7 +229,7 @@ class CompletenessReport:
             "last_valid_bar_utc": self.last_valid_bar_utc,
             "completeness_ratio": self.completeness_ratio,
             "unassessed_date_ranges": list(self.unassessed_date_ranges),
-            "evidence_manifest_hashes": list(self.evidence_manifest_hashes),
+            "source_raw_artifact_sha256s": list(self.source_raw_artifact_sha256s),
             "reason_counts": dict(sorted(self.reason_counts.items())),
             "sessions": [s.to_dict() for s in self.sessions],
             "final_status": self.final_status,
@@ -339,7 +339,7 @@ def evaluate_completeness(
     cas_eligible: bool | None = None,
     cas_eligible_as_of_date: date | None = None,
     historical_cas_eligibility_confirmed: bool = False,
-    evidence_manifest_hashes: Sequence[str] = (),
+    source_raw_artifact_sha256s: Sequence[str] = (),
 ) -> CompletenessReport:
     """Evaluate historical completeness under the strict 7-point ``COMPLETE`` policy."""
     if to_date < from_date:
@@ -353,11 +353,11 @@ def evaluate_completeness(
     valid_cas_by_date: dict[date, set[datetime]] = defaultdict(set)
     zero_vol_by_date: dict[date, int] = defaultdict(int)
     valid_bar_starts: list[str] = []
-    manifest_hashes: set[str] = set(evidence_manifest_hashes)
+    raw_artifact_hashes: set[str] = set(source_raw_artifact_sha256s)
     for c in candles:
         if c.instrument_key != instrument_key or c.interval != interval:
             continue
-        manifest_hashes.add(c.source_raw_sha256)
+        raw_artifact_hashes.add(c.source_raw_sha256)
         ist_dt = datetime.fromisoformat(c.bar_start_utc.replace("Z", "+00:00")).astimezone(tz)
         d = ist_dt.date()
         if not (from_date <= d <= to_date):
@@ -378,7 +378,7 @@ def evaluate_completeness(
     for q in quarantine_records:
         if q.instrument_key not in (None, instrument_key):
             continue
-        manifest_hashes.add(q.source_raw_sha256)
+        raw_artifact_hashes.add(q.source_raw_sha256)
         if q.exchange_local_date:
             qd = date.fromisoformat(q.exchange_local_date)
             if from_date <= qd <= to_date:
@@ -398,7 +398,7 @@ def evaluate_completeness(
     ]
     for ch in relevant_chunks:
         if ch.last_raw_sha256:
-            manifest_hashes.add(ch.last_raw_sha256)
+            raw_artifact_hashes.add(ch.last_raw_sha256)
 
     blocking_reasons: list[str] = []
     reason_counts: dict[str, int] = defaultdict(int)
@@ -807,7 +807,7 @@ def evaluate_completeness(
         interval=interval,
         requested_from_date=from_date.isoformat(),
         requested_to_date=to_date.isoformat(),
-        lifecycle_verified=bool(lifecycle and lifecycle.verified),
+        lifecycle_verified=bool(lifecycle and lifecycle.has_verified_provenance),
         lifecycle_listing_date=(
             lifecycle.listing_date.isoformat() if lifecycle and lifecycle.listing_date else None
         ),
@@ -833,7 +833,7 @@ def evaluate_completeness(
         last_valid_bar_utc=valid_bar_starts[-1] if valid_bar_starts else None,
         completeness_ratio=ratio,
         unassessed_date_ranges=_collapse_date_ranges(unassessed_days),
-        evidence_manifest_hashes=tuple(sorted(manifest_hashes)),
+        source_raw_artifact_sha256s=tuple(sorted(raw_artifact_hashes)),
         reason_counts=dict(sorted(reason_counts.items())),
         sessions=tuple(session_rows),
         final_status=final_status,
