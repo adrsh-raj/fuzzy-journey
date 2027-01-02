@@ -91,14 +91,37 @@ class InstrumentLifecycle:
         if self.verified and (not self.source or not self.source.strip()):
             raise ValueError("Verified InstrumentLifecycle requires a non-empty source reference.")
 
+    @property
+    def has_verified_provenance(self) -> bool:
+        """Whether lifecycle claims have a source digest and timezone-aware retrieval cut-off."""
+        if not self.verified or not self.source or not self.source.strip():
+            return False
+        digest = self.source_sha256
+        if (
+            not isinstance(digest, str)
+            or len(digest) != 64
+            or any(ch not in "0123456789abcdef" for ch in digest)
+        ):
+            return False
+        if not self.retrieved_at_utc:
+            return False
+        try:
+            normalized = self.retrieved_at_utc.strip()
+            if normalized.endswith("Z"):
+                normalized = normalized[:-1] + "+00:00"
+            retrieved = datetime.fromisoformat(normalized)
+        except (ValueError, TypeError):
+            return False
+        return retrieved.tzinfo is not None and retrieved.utcoffset() is not None
+
     def is_active_on(self, trading_date: date) -> bool | None:
         """Return activity only where verified lifecycle evidence covers the date.
 
         A delisting date alone cannot establish how early an instrument was listed.
-        When a retrieval timestamp exists, dates after that evidence cut-off are
-        deliberately unassessed rather than presumed active.
+        Absence of a delisting date only supports activity through the evidence
+        retrieval cut-off; later dates remain unassessed.
         """
-        if not self.verified:
+        if not self.has_verified_provenance:
             return None
         if self.delisting_date is not None and trading_date > self.delisting_date:
             return False
@@ -106,21 +129,13 @@ class InstrumentLifecycle:
             return None
         if trading_date < self.listing_date:
             return False
-        if self.retrieved_at_utc:
-            try:
-                normalized = self.retrieved_at_utc.strip()
-                if normalized.endswith("Z"):
-                    normalized = normalized[:-1] + "+00:00"
-                retrieved = datetime.fromisoformat(normalized)
-                if retrieved.tzinfo is None or retrieved.utcoffset() is None:
-                    return None
-                evidence_through = retrieved.astimezone(
-                    ZoneInfo("Asia/Kolkata")
-                ).date()
-            except (ValueError, TypeError):
-                return None
-            if trading_date > evidence_through:
-                return None
+        normalized = self.retrieved_at_utc.strip()
+        if normalized.endswith("Z"):
+            normalized = normalized[:-1] + "+00:00"
+        retrieved = datetime.fromisoformat(normalized)
+        evidence_through = retrieved.astimezone(ZoneInfo("Asia/Kolkata")).date()
+        if trading_date > evidence_through:
+            return None
         return True
 
     def to_dict(self) -> dict[str, object]:
