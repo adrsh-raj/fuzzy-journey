@@ -468,41 +468,18 @@ def evaluate_completeness(
         active_state = None
         if lifecycle is not None and lifecycle_key_matches:
             active_state = lifecycle.is_active_on(day)
-        if active_state is None:
+        lifecycle_unassessed = active_state is None
+        if lifecycle_unassessed:
             unassessed_days.append(day)
             day_reasons.append(MissingBarReason.UNKNOWN.value)
             reason_counts[MissingBarReason.UNKNOWN.value] += 1
             obs_count = len(valid_continuous_by_date.get(day, set()))
             cas_obs_count = len(valid_cas_by_date.get(day, set()))
-            if obs_count or cas_obs_count:
+            unclassified_obs_count = len(unclassified_extended_by_date.get(day, set()))
+            if obs_count or cas_obs_count or unclassified_obs_count:
                 blocking_reasons.append(
                     f"LIFECYCLE_BOUNDARY_NOT_ASSESSED_WITH_OBSERVATIONS:{day.isoformat()}"
                 )
-            session_rows.append(
-                SessionCompletenessRow(
-                    trading_date=day.isoformat(),
-                    day_type="lifecycle_not_assessed",
-                    schedule_id=None,
-                    schedule_verified=False,
-                    cas_eligibility_status="NOT_ASSESSED",
-                    expected_continuous_bars=0,
-                    observed_valid_continuous_bars=obs_count,
-                    expected_closing_auction_bars=0,
-                    observed_valid_closing_auction_bars=cas_obs_count,
-                    missing_closing_auction_bars=0,
-                    unexpected_observation_count=0,
-                    zero_volume_valid_bars=zero_vol_by_date.get(day, 0),
-                    missing_expected_bars=0,
-                    provider_no_bar_count=0,
-                    quarantined_count=day_quarantined_count,
-                    acquisition_failed_count=0,
-                    unknown_gap_count=1,
-                    primary_reason_codes=tuple(day_reasons),
-                    missing_timestamps_ist=(),
-                    session_status="NOT_ASSESSED",
-                )
-            )
-            continue
 
         if active_state is False:
             day_reasons.append(MissingBarReason.OUTSIDE_INSTRUMENT_LIFETIME.value)
@@ -743,7 +720,11 @@ def evaluate_completeness(
                 reason_counts[MissingBarReason.EXPECTED_BAR_MISSING.value] += missing_count
                 day_reasons.append(MissingBarReason.EXPECTED_BAR_MISSING.value)
 
-        if not resolved.is_verified or resolved.eligibility_status == "NOT_ASSESSED":
+        if (
+            lifecycle_unassessed
+            or not resolved.is_verified
+            or resolved.eligibility_status == "NOT_ASSESSED"
+        ):
             sess_status = "NOT_ASSESSED"
         elif missing_slots or day_quarantined_count > 0 or chunk_failed:
             sess_status = "INCOMPLETE"
