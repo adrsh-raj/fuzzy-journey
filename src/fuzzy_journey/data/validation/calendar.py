@@ -363,9 +363,7 @@ class ScheduleWindowRef:
             "continuous_start": (
                 self.continuous_start.isoformat() if self.continuous_start else None
             ),
-            "continuous_end": (
-                self.continuous_end.isoformat() if self.continuous_end else None
-            ),
+            "continuous_end": (self.continuous_end.isoformat() if self.continuous_end else None),
             "cas_continuous_start": (
                 self.cas_continuous_start.isoformat() if self.cas_continuous_start else None
             ),
@@ -597,17 +595,12 @@ class TradingCalendarSnapshot:
                         f"Schedule window coverage gap at {schedule_cursor.isoformat()}."
                     )
                 if window.effective_from < schedule_cursor:
-                    raise CalendarError(
-                        f"Schedule window overlap at {window.schedule_id!r}."
-                    )
+                    raise CalendarError(f"Schedule window overlap at {window.schedule_id!r}.")
                 if not window.source_refs:
                     raise CalendarError(
                         f"Schedule window {window.schedule_id!r} requires source references."
                     )
-                if (
-                    window.continuous_start is None
-                    or window.continuous_end is None
-                ):
+                if window.continuous_start is None or window.continuous_end is None:
                     raise CalendarError(
                         f"Schedule window {window.schedule_id!r} requires explicit "
                         "continuous bounds."
