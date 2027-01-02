@@ -416,10 +416,14 @@ def evaluate_completeness(
         reason_counts[MissingBarReason.DUPLICATE_DELIVERY.value] += duplicate_delivery_count
 
     lifecycle_key_matches = lifecycle is not None and lifecycle.instrument_key == instrument_key
-    if lifecycle is None or not lifecycle.has_verified_provenance:
+    if lifecycle is None:
         blocking_reasons.append("INSTRUMENT_LIFECYCLE_UNVERIFIED")
     elif not lifecycle_key_matches:
+        # Identity mismatch is independently actionable even when the supplied
+        # lifecycle record is itself missing provenance fields.
         blocking_reasons.append("LIFECYCLE_INSTRUMENT_KEY_MISMATCH")
+    elif not lifecycle.has_verified_provenance:
+        blocking_reasons.append("INSTRUMENT_LIFECYCLE_UNVERIFIED")
     elif lifecycle.listing_date is None:
         blocking_reasons.append("LIFECYCLE_BOUNDARY_NOT_ASSESSED")
 
