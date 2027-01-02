@@ -100,7 +100,13 @@ class VolatilityRegimeIndicator:
     ) -> None:
         if isinstance(lookback, bool) or not isinstance(lookback, int) or lookback <= 0:
             raise ValueError(f"lookback must be a positive integer (got {lookback!r}).")
-        if not (1 <= low_percentile < high_percentile <= 99):
+        if (
+            isinstance(low_percentile, bool)
+            or not isinstance(low_percentile, int)
+            or isinstance(high_percentile, bool)
+            or not isinstance(high_percentile, int)
+            or not (1 <= low_percentile < high_percentile <= 99)
+        ):
             raise ValueError(
                 "percentiles must satisfy 1 <= low_percentile < high_percentile <= 99 "
                 f"(got low={low_percentile}, high={high_percentile})."
@@ -139,3 +145,54 @@ class VolatilityRegimeIndicator:
 
         self._history.append(realized_volatility)
         return regime
+
+
+class IntradayRealizedVolatilityIndicator:
+    """Sample standard deviation of within-session one-bar log returns.
+
+    Previous close is reset at each new session, so overnight close-to-open
+    movement never enters this series. Completed intraday returns from prior
+    sessions remain in the rolling window.
+    """
+
+    def __init__(self, window: int = 20) -> None:
+        if isinstance(window, bool) or not isinstance(window, int) or window < 2:
+            raise ValueError(f"window must be an integer >= 2 for ddof=1 (got {window!r}).")
+        self._window = window
+        self._session_date: str | None = None
+        self._prev_close: float | None = None
+        self._log_returns: deque[float] = deque(maxlen=window)
+
+    def clone(self) -> IntradayRealizedVolatilityIndicator:
+        """Return an independent copy of the current indicator state."""
+        copied = IntradayRealizedVolatilityIndicator(self._window)
+        copied._session_date = self._session_date
+        copied._prev_close = self._prev_close
+        copied._log_returns = deque(self._log_returns, maxlen=self._window)
+        return copied
+
+    def update(self, session_date: str, close: float) -> tuple[float | None, float | None]:
+        """Return this bar's intraday log return and rolling intraday volatility."""
+        if session_date != self._session_date or self._prev_close is None:
+            self._session_date = session_date
+            self._prev_close = close
+            return None, None
+
+        ratio = close / self._prev_close
+        if not math.isfinite(ratio) or ratio <= 0.0:
+            raise OverflowError("intraday return ratio overflowed or became non-positive.")
+        log_return = math.log(ratio)
+        if not math.isfinite(log_return):
+            raise OverflowError("intraday log return overflowed to non-finite.")
+        self._prev_close = close
+        self._log_returns.append(log_return)
+
+        if len(self._log_returns) < self._window:
+            return log_return, None
+
+        mean = sum(self._log_returns) / self._window
+        variance = sum((value - mean) ** 2 for value in self._log_returns) / (self._window - 1)
+        volatility = math.sqrt(variance)
+        if not math.isfinite(volatility):
+            raise OverflowError("intraday realized volatility overflowed to non-finite.")
+        return log_return, volatility

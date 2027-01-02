@@ -2,7 +2,7 @@
 
 ## Upstox API Usage Policy (Architectural Constraint)
 
-Official policy: <https://upstox.com/developer/api-documentation/api-usage-policy/> (reviewed 2026-12-31).
+Official policy: <https://upstox.com/developer/api-documentation/api-usage-policy/> (directly retrieved `2027-01-02T06:05:49Z`, `sha256=cc7d7cbc01ae0e3f3091f25f41945f83563597540bafe3da374c97b2f8321d9d`; see [SOURCE_EVIDENCE_REGISTER.md](SOURCE_EVIDENCE_REGISTER.md)).
 
 This policy is an **architectural constraint**, not merely a documentation note:
 

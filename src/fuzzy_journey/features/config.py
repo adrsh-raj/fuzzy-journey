@@ -8,10 +8,10 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 # Controlled code-level provenance constants (never caller-settable on FeatureConfig).
-FEATURE_SCHEMA_VERSION = "1.1"
-FEATURE_ENGINE_VERSION = "1.1"
-CONFIG_HASH_VERSION = "1.0"
-BURN_IN_POLICY_VERSION = "1.0"
+FEATURE_SCHEMA_VERSION = "1.5"
+FEATURE_ENGINE_VERSION = "1.5"
+CONFIG_HASH_VERSION = "1.1"
+BURN_IN_POLICY_VERSION = "1.1"
 SERIES_DIGEST_VERSION = "1.0"
 
 # Multiplier rationale for default minimum recursive burn-in:
@@ -71,6 +71,8 @@ class FeatureConfig:
     ema_alignment_periods: tuple[int, int, int] = (9, 20, 50)
     ema_spread_periods: tuple[int, int] = (9, 20)
     min_burn_in_bars: int | None = None
+    same_slot_volume_lookback: int = 20
+    same_slot_volume_min_sessions: int = 10
 
     def __post_init__(self) -> None:
         ema_checked = _copy_positive_int_tuple(self.ema_periods, "ema_periods")
@@ -85,6 +87,12 @@ class FeatureConfig:
         _require_positive_int(self.atr_period, "atr_period")
         _require_positive_int(self.volume_sma_period, "volume_sma_period")
         _require_positive_int(self.relative_volume_period, "relative_volume_period")
+        _require_positive_int(self.same_slot_volume_lookback, "same_slot_volume_lookback")
+        _require_positive_int(self.same_slot_volume_min_sessions, "same_slot_volume_min_sessions")
+        if self.same_slot_volume_min_sessions > self.same_slot_volume_lookback:
+            raise ValueError(
+                "same_slot_volume_min_sessions cannot exceed same_slot_volume_lookback."
+            )
 
         horizons_checked = _copy_positive_int_tuple(self.return_horizons, "return_horizons")
         if len(set(horizons_checked)) != len(horizons_checked):
@@ -179,10 +187,8 @@ class FeatureConfig:
         Defaults to ``250`` bars for the standard configuration (driven by
         ``5 * max(ema_periods)`` = ``5 * 50``).
         """
-        if self.min_burn_in_bars is not None:
-            return self.min_burn_in_bars
         m = DEFAULT_RECURSIVE_BURN_IN_MULTIPLIER
-        return max(
+        indicator_floor = max(
             m * max(self.ema_periods),
             m * self.rsi_period + 1,
             m * self.atr_period,
@@ -191,6 +197,9 @@ class FeatureConfig:
             max(self.return_horizons) + 1,
             self.realized_volatility_window + 1 + self.volatility_regime_lookback,
         )
+        if self.min_burn_in_bars is not None:
+            return max(self.min_burn_in_bars, indicator_floor)
+        return indicator_floor
 
     def canonical_parameters(self) -> dict[str, object]:
         """Return every behavior-affecting parameter for deterministic config hashing."""
@@ -203,6 +212,8 @@ class FeatureConfig:
             "min_burn_in_bars": self.effective_min_burn_in_bars,
             "realized_volatility_window": self.realized_volatility_window,
             "relative_volume_period": self.relative_volume_period,
+            "same_slot_volume_lookback": self.same_slot_volume_lookback,
+            "same_slot_volume_min_sessions": self.same_slot_volume_min_sessions,
             "return_horizons": list(self.return_horizons),
             "rsi_period": self.rsi_period,
             "volatility_regime_high_percentile": self.volatility_regime_high_percentile,

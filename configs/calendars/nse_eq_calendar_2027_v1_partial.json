@@ -1,0 +1,185 @@
+{
+  "schema_version": "1.0",
+  "exchange": "NSE",
+  "segment": "Capital Market",
+  "calendar_version": "nse_cm_2027_v1_partial",
+  "snapshot_id": "nse_eq_calendar_2027_v1_partial_2027-01-01",
+  "coverage_start": "2027-01-01",
+  "coverage_end": "2027-12-31",
+  "timezone": "Asia/Kolkata",
+  "calendar_complete": false,
+  "review_status": "partial",
+  "supersedes_version": null,
+  "change_record": "Versioned snapshot of official NSE 2027 Capital Market holiday circular NSE/CMTR/78111 (superseding flat representation conceptually while preserving legacy configs/nse_equity_calendar_2027_partial.json unchanged). calendar_complete MUST remain false until Muhurat Trading timings for 2027-10-29 are notified by NSE and any mid-year circulars are incorporated.",
+  "sources": [
+    {
+      "source_id": "nse_cmtr_78111",
+      "source_url": "https://nsearchives.nseindia.com/content/circulars/CMTR78111.pdf",
+      "title": "Trading holidays for the calendar year 2027",
+      "circular_ref": "NSE/CMTR/78111 (Circular Ref. No: 173/2026)",
+      "published_on": "2026-12-22",
+      "retrieved_at_utc": "2027-01-01T17:17:31+00:00",
+      "covered_from": "2027-01-01",
+      "covered_to": "2027-12-31",
+      "exchange_segment": "Capital Market",
+      "timezone": "Asia/Kolkata",
+      "sha256": "67179449b20e0a7d1666b654b527a152fee7afe3fbf1acc21871be9722b9f73a",
+      "review_status": "verified",
+      "notes": "10 weekday holidays + 9 weekend festivals (PDF inspected directly). 2027-10-29 Muhurat timings TBD."
+    }
+  ],
+  "schedule_windows": [
+    {
+      "schedule_id": "nse_eq_cas_from_2026_12_07_v2",
+      "version": "2.0",
+      "effective_from": "2027-01-01",
+      "effective_to": "2027-12-31",
+      "source_refs": [
+        "nse_cmtr_78111"
+      ],
+      "notes": "Assumes revised CAS schedule continues until further NSE notice; per-date CAS eligibility confirmation still required.",
+      "continuous_start": "09:15:00",
+      "continuous_end": "15:25:00",
+      "cas_continuous_start": "09:15:00",
+      "cas_continuous_end": "15:25:00",
+      "closing_auction_start": "15:30:00",
+      "closing_auction_end": "15:35:00",
+      "closing_auction_wall_window": "15:30-15:40 IST",
+      "is_verified": false
+    }
+  ],
+  "day_rules": [
+    {
+      "trading_date": "2027-01-26",
+      "day_type": "exchange_holiday",
+      "reason": "Republic Day",
+      "source_refs": [
+        "nse_cmtr_78111"
+      ],
+      "is_verified": true
+    },
+    {
+      "trading_date": "2027-03-10",
+      "day_type": "exchange_holiday",
+      "reason": "Id-Ul-Fitr (Ramadan Eid)",
+      "source_refs": [
+        "nse_cmtr_78111"
+      ],
+      "is_verified": true
+    },
+    {
+      "trading_date": "2027-03-22",
+      "day_type": "exchange_holiday",
+      "reason": "Holi",
+      "source_refs": [
+        "nse_cmtr_78111"
+      ],
+      "is_verified": true
+    },
+    {
+      "trading_date": "2027-03-26",
+      "day_type": "exchange_holiday",
+      "reason": "Good Friday",
+      "source_refs": [
+        "nse_cmtr_78111"
+      ],
+      "is_verified": true
+    },
+    {
+      "trading_date": "2027-04-14",
+      "day_type": "exchange_holiday",
+      "reason": "Dr. Baba Saheb Ambedkar Jayanti",
+      "source_refs": [
+        "nse_cmtr_78111"
+      ],
+      "is_verified": true
+    },
+    {
+      "trading_date": "2027-04-15",
+      "day_type": "exchange_holiday",
+      "reason": "Shri Ram Navami",
+      "source_refs": [
+        "nse_cmtr_78111"
+      ],
+      "is_verified": true
+    },
+    {
+      "trading_date": "2027-04-19",
+      "day_type": "exchange_holiday",
+      "reason": "Shri Mahavir Jayanti",
+      "source_refs": [
+        "nse_cmtr_78111"
+      ],
+      "is_verified": true
+    },
+    {
+      "trading_date": "2027-05-17",
+      "day_type": "exchange_holiday",
+      "reason": "Bakri Id",
+      "source_refs": [
+        "nse_cmtr_78111"
+      ],
+      "is_verified": true
+    },
+    {
+      "trading_date": "2027-06-16",
+      "day_type": "exchange_holiday",
+      "reason": "Muharram",
+      "source_refs": [
+        "nse_cmtr_78111"
+      ],
+      "is_verified": true
+    },
+    {
+      "trading_date": "2027-10-29",
+      "day_type": "pending_session",
+      "reason": "Diwali Laxmi Pujan - Muhurat Trading timings to be notified subsequently by NSE",
+      "source_refs": [
+        "nse_cmtr_78111"
+      ],
+      "is_verified": false,
+      "notes": "Blocked as a normal session until NSE issues a circular specifying verified Muhurat timings."
+    }
+  ],
+  "weekend_holidays": [
+    {
+      "date": "2027-03-06",
+      "description": "Mahashivratri"
+    },
+    {
+      "date": "2027-05-01",
+      "description": "Maharashtra Day"
+    },
+    {
+      "date": "2027-08-15",
+      "description": "Independence Day"
+    },
+    {
+      "date": "2027-09-04",
+      "description": "Ganesh Chaturthi"
+    },
+    {
+      "date": "2027-10-02",
+      "description": "Mahatma Gandhi Jayanti"
+    },
+    {
+      "date": "2027-10-09",
+      "description": "Dussehra"
+    },
+    {
+      "date": "2027-10-30",
+      "description": "Diwali-Balipratipada"
+    },
+    {
+      "date": "2027-11-14",
+      "description": "Prakash Gurpurb Sri Guru Nanak Dev"
+    },
+    {
+      "date": "2027-12-25",
+      "description": "Christmas"
+    }
+  ],
+  "pending_dates": [
+    "2027-10-29"
+  ]
+}

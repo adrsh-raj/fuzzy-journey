@@ -5,6 +5,7 @@ from __future__ import annotations
 import gzip
 import io
 import json
+import math
 import re
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -138,6 +139,25 @@ def parse_instrument_master(
             continue
 
         instrument_key = _required_str(item, "instrument_key")
+        isin = _required_str(item, "isin").upper()
+        if not re.fullmatch(r"[A-Z]{2}[A-Z0-9]{9}[0-9]", isin):
+            raise WatchlistError(f"Invalid ISIN for NSE EQ instrument '{instrument_key}'.")
+        try:
+            validate_nse_eq_instrument_key_format(instrument_key)
+        except InstrumentResolutionError as exc:
+            raise WatchlistError(f"Invalid NSE EQ instrument key: {exc}") from exc
+        if instrument_key != f"NSE_EQ|{isin}":
+            raise WatchlistError("instrument_key ISIN suffix must match the record ISIN.")
+        tick_size = _optional_float(item, "tick_size")
+        if tick_size is None or not math.isfinite(tick_size) or tick_size <= 0.0:
+            raise WatchlistError(
+                f"Instrument '{instrument_key}' tick_size must be finite and positive."
+            )
+        lot_size = _optional_int(item, "lot_size")
+        if lot_size is None or lot_size <= 0:
+            raise WatchlistError(
+                f"Instrument '{instrument_key}' lot_size must be a positive integer."
+            )
         if instrument_key in seen_keys:
             raise WatchlistError(f"Duplicate instrument_key '{instrument_key}' in NSE_EQ master.")
         seen_keys.add(instrument_key)
@@ -159,22 +179,40 @@ def parse_instrument_master(
             InstrumentRecord(
                 trading_symbol=_required_str(item, "trading_symbol"),
                 name=_required_str(item, "name"),
-                isin=_required_str(item, "isin"),
+                isin=isin,
                 instrument_key=instrument_key,
                 exchange="NSE",
                 segment="NSE_EQ",
                 instrument_type="EQ",
-                tick_size=_optional_float(item, "tick_size"),
-                lot_size=_optional_int(item, "lot_size"),
+                tick_size=tick_size,
+                lot_size=lot_size,
                 exchange_token=exchange_token,
                 source=source_url,
                 downloaded_at=downloaded_at,
                 cas_eligible=cas_eligible,
                 cas_eligible_status=cas_eligible_status,
+                tick_size_unit_status="unconfirmed",
             )
         )
 
     return tuple(filtered), len(decoded)
+
+
+def require_verified_tick_size_unit(record: InstrumentRecord) -> float:
+    """Return ``tick_size`` only when its unit semantics are explicitly verified.
+
+    Refuses implicit unit conversion or price rounding while Upstox's official
+    instrument documentation omits whether ``tick_size`` is in rupees or paise.
+    """
+    if record.tick_size is None or not math.isfinite(record.tick_size) or record.tick_size <= 0.0:
+        raise ValueError(f"Instrument '{record.instrument_key}' lacks a finite positive tick_size.")
+    if record.tick_size_unit_status != "verified":
+        raise ValueError(
+            f"Instrument '{record.instrument_key}' tick_size={record.tick_size!r} has "
+            f"unit status {record.tick_size_unit_status!r}; unit interpretation (rupees vs "
+            "paise) is unconfirmed. Refusing implicit conversion or price rounding."
+        )
+    return record.tick_size
 
 
 def load_watchlist(path: Path) -> tuple[str, ...]:

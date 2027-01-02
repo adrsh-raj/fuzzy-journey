@@ -27,6 +27,7 @@ from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import date, datetime, time, timedelta
+from types import MappingProxyType
 from zoneinfo import ZoneInfo
 
 from fuzzy_journey.data.models import CandleRecord
@@ -62,6 +63,47 @@ class ExchangeCalendar:
     known_trading_dates: frozenset[date] | None = None
     special_sessions: Mapping[date, tuple[time, time]] = field(default_factory=dict)
     calendar_complete: bool = False
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.calendar_complete, bool):
+            raise TypeError("calendar_complete must be an actual bool.")
+        for name, values in (
+            ("holidays", self.holidays),
+            ("known_trading_dates", self.known_trading_dates),
+        ):
+            if values is None:
+                continue
+            if not isinstance(values, (set, frozenset, tuple, list)):
+                raise TypeError(f"{name} must be a collection of date objects.")
+            if any(not isinstance(value, date) or isinstance(value, datetime) for value in values):
+                raise TypeError(f"{name} must contain date-only values, not datetime values.")
+            object.__setattr__(self, name, frozenset(values))
+        if not isinstance(self.special_sessions, Mapping):
+            raise TypeError("special_sessions must be a mapping.")
+        frozen_specials: dict[date, tuple[time, time]] = {}
+        for day, bounds in self.special_sessions.items():
+            if not isinstance(day, date) or isinstance(day, datetime):
+                raise TypeError("special_sessions keys must be date-only values.")
+            if (
+                isinstance(bounds, (str, bytes, bytearray))
+                or not isinstance(bounds, Sequence)
+                or len(bounds) != 2
+            ):
+                raise TypeError(f"special_sessions[{day.isoformat()}] must be a (start, end) pair.")
+            start, end = bounds
+            if not isinstance(start, time) or not isinstance(end, time):
+                raise TypeError("special-session bounds must be datetime.time values.")
+            if start.tzinfo is not None or end.tzinfo is not None:
+                raise ValueError("special-session times must be naive Asia/Kolkata local times.")
+            if end < start:
+                raise ValueError("special-session end must not precede its start.")
+            for label, bound in (("start", start), ("end", end)):
+                if bound.minute % 5 != 0 or bound.second != 0 or bound.microsecond != 0:
+                    raise ValueError(
+                        f"special-session {label} must align to the 5-minute bar grid."
+                    )
+            frozen_specials[day] = (start, end)
+        object.__setattr__(self, "special_sessions", MappingProxyType(frozen_specials))
 
 
 @dataclass(frozen=True)
@@ -237,6 +279,8 @@ def _is_expected_trading_day(
 ) -> bool:
     if day in cal.special_sessions:
         return True
+    if day.weekday() >= 5:
+        return False
     if cal.known_trading_dates is not None:
         return day in cal.known_trading_dates and day not in all_holidays
     return day.weekday() < 5 and day not in all_holidays
@@ -778,7 +822,7 @@ def validate_candles(
 
     # Resolve schedules across expected trading dates in [from_date, to_date] as well.
     missing_trading_dates: list[str] = []
-    calendar_authoritative = cal.calendar_complete or cal.known_trading_dates is not None
+    calendar_authoritative = cal.calendar_complete or bool(cal.known_trading_dates)
     if from_date is not None and to_date is not None and from_date <= to_date:
         for day in _date_range(from_date, to_date):
             if _is_expected_trading_day(day, cal, all_holidays):

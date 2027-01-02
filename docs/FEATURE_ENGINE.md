@@ -2,13 +2,13 @@
 
 Phase 3 / 3.1 deterministic, strictly causal, atomic, pure-Python technical feature engine for NSE cash-equity 5-minute canonical candles.
 
-- **Schema version:** `FEATURE_SCHEMA_VERSION = "1.1"` (code-controlled constant)
-- **Engine version:** `FEATURE_ENGINE_VERSION = "1.1"` (code-controlled constant)
-- **Config-hash version:** `CONFIG_HASH_VERSION = "1.0"`
-- **Burn-in policy version:** `BURN_IN_POLICY_VERSION = "1.0"`
+- **Schema version:** `FEATURE_SCHEMA_VERSION = "1.5"` (code-controlled constant)
+- **Engine version:** `FEATURE_ENGINE_VERSION = "1.5"` (code-controlled constant)
+- **Config-hash version:** `CONFIG_HASH_VERSION = "1.1"`
+- **Burn-in policy version:** `BURN_IN_POLICY_VERSION = "1.1"`
 - **Series-digest version:** `SERIES_DIGEST_VERSION = "1.0"`
 - **Runtime dependencies:** Python 3.11 standard library only (zero Pandas, NumPy, TA-Lib, or database coupling)
-- **Status:** Phase 3.1 integrity remediation (Issue #6: F1, F2, F3, F4, F11) in progress on Draft PR #5 pending independent review.
+- **Status:** Audit hardening and feature-truth remediation are in Draft PR #8 (`fix/e2e-audit-hardening`); the PR is not merged and exact-head CI/review gates must pass before acceptance.
 - **Scope:** Descriptive measurements only — **no trading signals, BUY/SELL recommendations, backtesting, ML models, or live order execution**
 
 ---
@@ -33,6 +33,7 @@ Mandatory input constraints (violating any raises `FeatureInputError` before any
 - Exact match between `bar_start_utc` converted to `Asia/Kolkata` and both `exchange_local_date` (`YYYY-MM-DD`) and `exchange_local_time` (`HH:MM:SS`).
 - **5-minute IST bar-grid alignment (F2):** `minute % 5 == 0`, `second == 0`, `microsecond == 0`.
 - **Versioned session schedule & calendar validation (F2, R1, R2, R12, R13, R14, H1/H16/H24):** validates `session_classification_version` and `session_schedule_id` against built-in Phase 1/2 CAS v2 schedules (effective date range + continuous bar-time bounds) or explicit `SessionContext` special-session schedules (`special_schedules` / `ExchangeCalendar.special_sessions`, validated at construction for naive IST `time`, `end >= start`, 5-minute grid alignment, non-empty whitespace-free ID/version, matching effective dates, and no conflicting dual bounds for the same date). **Reserved built-in schedule IDs (all 6 built-in CAS/non-CAS/pre-CAS/unconfirmed IDs plus `special_session_override_v2`) are rejected from `SessionContext.special_schedules` — both at construction and defensively inside `validate_grid_and_session()` — so custom schedules can never bypass built-in CAS eligibility reconciliation (R12).** **Unified special-session CAS trust boundary (R14, H-E, Adv8b, R14-H1..H5):** Branch 1 (`SessionContext.special_schedules`) preserves caller-defined non-reserved schedule IDs, versions, and windows, while Branch 2 (`ExchangeCalendar.special_sessions`) uses Phase 2's built-in `special_session_override_v2` / `"2.0"`; **both branches** enforce identical CAS eligibility rules via `_validate_special_session_cas_eligibility()` — delegating to Phase 2 `resolve_session_schedule()` whenever `SessionContext` declares any CAS metadata **or** `bar_date < 2026-08-03` (requiring `NOT_APPLICABLE` on pre-CAS dates even when unflagged), and on unflagged post-CAS dates (`>= 2026-08-03`) permitting only `{"CONFIRMED_ELIGIBLE", "CONFIRMED_NOT_ELIGIBLE", "NOT_ASSESSED"}` while rejecting impossible `NOT_APPLICABLE`, unknown strings, and internally contradictory confirmed `cas_eligible_status` pairs. **Weekends always require an explicit special-session schedule — membership in `known_trading_dates` alone is rejected (R1).** Built-in schedule IDs are reconciled strictly with `historical_cas_eligibility_status` (and `cas_eligible_status` for confirmed schedules): `nse_eq_pre_cas_v2` → `NOT_APPLICABLE`, `nse_eq_non_cas_v2` → `CONFIRMED_NOT_ELIGIBLE` (`"not_eligible"`), `nse_eq_cas_*_v2` → `CONFIRMED_ELIGIBLE` (`"eligible"`), `nse_eq_unconfirmed_cas_*_v2` → `NOT_ASSESSED` (R2). **Strict authority and trust-boundary types (R13, H-A/B/C/D/G):** `calendar_complete`, `assume_historical_complete`, and `historical_cas_eligibility_confirmed` must be actual `bool`s (no truthy coercion of strings like `"false"` or integers); `holidays` and `known_trading_dates` must be non-string/non-mapping collections of date-only `date` objects (rejecting `datetime`); `expected_from_date`, `expected_to_date`, and `cas_eligible_as_of_date` reject `datetime`; `quarantined_slots_by_date` values must be non-string sequences of `str`. Reports `calendar_validation_status = "VALIDATED"` only with an authoritative calendar (`calendar_complete=True` or valid `known_trading_dates` supplied); otherwise `"NOT_ASSESSED"`.
+- **Explicit price-basis & corporate-action contract (`v1.4`):** every candle's `corporate_action_adjustment_status` is resolved strictly via `resolve_price_basis()` (`RAW_UNADJUSTED`, `PROVIDER_ADJUSTED`, `SPLIT_BONUS_ADJUSTED`, `DIVIDEND_ADJUSTED`, `TOTAL_RETURN`, `UNCONFIRMED`). Unknown or mixed price bases raise `FeatureInputError`. Optional `SessionContext.allowed_price_bases` enforces consumer-required bases, and `SessionContext.corporate_action_ex_dates` blocks crossing an unhandled corporate-action ex-date on `RAW_UNADJUSTED` or `UNCONFIRMED` series (`block_unhandled_corporate_actions=True`). Both `FeatureRecord` and `FeatureBatchSummary` expose `price_basis`.
 - **AS-OF completion boundary enforcement (R8):** when `SessionContext.session_complete_as_of_utc` is set, every entry point (`FeatureEngine.step`, `compute_feature_batch`, `compute_features`) rejects any candle with `bar_end_utc > session_complete_as_of_utc` before mutating state, guaranteeing `available_at_utc <= session_complete_as_of_utc` and ensuring no slot can be simultaneously observed and `future_pending_slots`.
 - Strictly chronological, unique, non-overlapping timestamps (`bar_start_utc(t) >= bar_end_utc(t - 1)`).
 - Finite, strictly positive OHLC prices satisfying `high >= max(open, close)`, `low <= min(open, close)`, and `high >= low`; non-negative integer `volume` (and `open_interest` when present).
@@ -48,6 +49,8 @@ Mandatory input constraints (violating any raises `FeatureInputError` before any
 | `atr_period` | `14` | `atr` |
 | `volume_sma_period` | `20` | `volume_sma` (default `volume_sma_20`) |
 | `relative_volume_period` | `20` | `relative_volume` (default `relative_volume_20`) |
+| `same_slot_volume_lookback` | `20` | Previous-session observations retained per exact IST `HH:MM` slot |
+| `same_slot_volume_min_sessions` | `10` | Minimum prior-session observations before same-slot median / relative volume is emitted |
 | `return_horizons` | `(1, 3, 6)` | `pct_returns[h]`, `log_returns[h]` |
 | `realized_volatility_window` | `20` | `realized_volatility` |
 | `volatility_regime_lookback` | `60` | `volatility_regime` |
@@ -82,7 +85,7 @@ A recursive indicator's first non-null output (e.g., `EMA50` at bar 50) is seede
 1. **First non-null value** (individual indicator warm-up complete).
 2. **Minimum burn-in readiness** (`burn_in_ready: bool`, `burn_in_status: "BURNING_IN" | "READY"`).
 
-Default formula (`DEFAULT_RECURSIVE_BURN_IN_MULTIPLIER = 5`, `BURN_IN_POLICY_VERSION = "1.0"`):
+Default formula (`DEFAULT_RECURSIVE_BURN_IN_MULTIPLIER = 5`, `BURN_IN_POLICY_VERSION = "1.1"`):
 
 ```text
 max(
@@ -120,6 +123,8 @@ $$\alpha = \frac{2}{\text{period} + 1}$$
 - `prev_close` persists across trading sessions (overnight gaps included).
 - Mean seed at bar 14 (`t = 13`); Wilder smoothing thereafter.
 
+`IntradayWilderATRIndicator` is a separate measurement: the first bar of each session contributes only `high - low`, while later bars use the prior close from the same session. Wilder smoothing is retained across sessions, but the overnight close-to-open gap is excluded from this intraday true-range series. The existing `atr` field remains the total ATR including overnight gaps; `atr_intraday` is the gap-excluded counterpart.
+
 ### D. Session VWAP Proxy (`session_vwap_proxy`)
 > **IMPORTANT LIMITATION — OHLCV Proxy, NOT Transaction-Level VWAP:**  
 > Phase 2 canonical storage contains 5-minute OHLCV candles, not individual trade prints. `session_vwap_proxy` approximates intraday VWAP from bar typical price and volume. Every `FeatureBatchSummary.warnings` includes `SESSION_VWAP_PROXY_OHLCV_ONLY`.
@@ -130,17 +135,26 @@ $$\alpha = \frac{2}{\text{period} + 1}$$
 ### E. Rolling Volume (`RollingVolumeIndicator`)
 - `volume_sma` (default `20`): mean of current candle plus previous `19` observed candles (first valid at bar 20).
 - `relative_volume` (default `20`): $V_t / \text{mean}(V_{t-20}, \dots, V_{t-1})$ (baseline **excludes** current candle; first valid at bar 21; `None` when baseline mean is `0`).
+- `volume_same_slot_median`: median of observed volumes for the exact same session-regime slot identity `same_slot_identity = "{session_class}:{slot_regime}:{HH:MM}"` (where `slot_regime` is `"special_override"` for special/Muhurat sessions and `"regular"` otherwise, isolating CAS and special sessions from regular continuous slots) from up to `same_slot_volume_lookback` preceding sessions (default 20); default minimum is `same_slot_volume_min_sessions` (10) previous-session observations. Missing slots are skipped, not imputed.
+- `relative_volume_same_slot`: current slot volume divided by `volume_same_slot_median`; both outputs are `None` until the minimum history exists or when the median is zero. `same_slot_sample_count` and `same_slot_diagnostic` (`"OK"`, `"INSUFFICIENT_HISTORY"`, `"ZERO_MEDIAN_BASELINE"`) expose audit diagnostics directly on `FeatureRecord` (`v1.5`). The current session's observation is evaluated before it is added to history, so it cannot influence its own baseline.
 
 ### F. Percentage & Logarithmic Returns (`ReturnsIndicator`)
 For $h \in \{1, 3, 6\}$: `pct = close(t)/close(t-h) - 1`, `log = ln(close(t)/close(t-h))`.
 
+`overnight_gap_return` is emitted on the first observed bar of a new exchange-local date as `open_today / previous_session_close - 1` **only when `opening_gap` is `False`** (`v1.5`, preventing a missing opening bar from silently bridging an overnight gap into the first intraday interval). It is `None` on other bars and when the opening bar is missing.
+
 ### G. Realized Volatility (`RealizedVolatilityIndicator`)
 Unannualized sample std dev (`ddof=1`) over the latest `20` one-bar log returns (first valid at bar 21; units: dimensionless log-return std dev per observed 5m bar).
 
+`IntradayRealizedVolatilityIndicator` calculates close-to-close log returns only when consecutive bars belong to the same exchange-local date. The first bar of each session starts a new return chain and emits no intraday return. The rolling window of completed within-session returns carries across dates, but overnight returns never enter it. `realized_volatility_intraday` is the sample standard deviation (`ddof=1`) of those returns after the configured window is full.
+
 ### H. Descriptive Trend & Volatility-Regime Fields
+
+`FeatureRecord` exposes both total and decomposed descriptive measurements: `atr` / `atr_intraday`, `realized_volatility` / `realized_volatility_intraday`, plus `overnight_gap_return` and `intraday_bar_log_return`. These remain measurements only; no signal or trading recommendation is produced.
 - `ema_alignment` `(9, 20, 50)`: `"UP"`, `"DOWN"`, or `"MIXED"` (`None` until bar 50).
 - `atr_normalized_ema_spread` `(9, 20)`: `(EMA9 - EMA20) / ATR14` (`None` if missing or `ATR14 == 0.0`).
-- `volatility_regime`: compares current realized volatility against strictly **preceding** `60` valid observations using exact integer nearest-rank percentiles `rank = (p * n + 99) // 100` (`< p25` → `"LOW"`, `> p75` → `"HIGH"`, else `"NORMAL"`; first valid at bar 81).
+- `volatility_regime`: compares current total realized volatility against strictly **preceding** `60` valid total-volatility observations using exact integer nearest-rank percentiles `rank = (p * n + 99) // 100` (`< p25` → `"LOW"`, `> p75` → `"HIGH"`, else `"NORMAL"`; first valid at bar 81).
+- `volatility_regime_intraday`: applies the same thresholds and prior-only rule to `realized_volatility_intraday`. It remains `None` until the intraday volatility window and prior-regime lookback are populated; the first bar of each session is excluded from intraday returns, so overnight gaps cannot enter this regime history.
 
 ---
 

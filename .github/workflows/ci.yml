@@ -71,7 +71,13 @@ jobs:
               "fuzzy_journey.data.instruments",
               "fuzzy_journey.data.providers",
               "fuzzy_journey.data.validation",
+              "fuzzy_journey.data.validation.calendar",
+              "fuzzy_journey.data.validation.completeness",
               "fuzzy_journey.data.ingestion",
+              "fuzzy_journey.data.ingestion.backfill",
+              "fuzzy_journey.data.corporate_actions",
+              "fuzzy_journey.data.corporate_actions.models",
+              "fuzzy_journey.data.corporate_actions.adjustments",
               "fuzzy_journey.data.canonical",
               "fuzzy_journey.data.storage",
               "fuzzy_journey.features",
@@ -94,5 +100,5 @@ jobs:
               "fuzzy_journey.reporting",
           ):
               importlib.import_module(name)
-          print("All 28 packaged modules (through Phase 3.1) imported successfully from built wheel.")
+          print("All 34 packaged modules imported successfully from built wheel.")
           '

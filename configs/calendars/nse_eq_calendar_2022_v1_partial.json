@@ -1,0 +1,93 @@
+{
+  "schema_version": "1.0",
+  "exchange": "NSE",
+  "segment": "Capital Market",
+  "calendar_version": "nse_cm_2022_v1_partial",
+  "snapshot_id": "nse_eq_calendar_2022_v1_partial_2027-01-02",
+  "coverage_start": "2022-01-01",
+  "coverage_end": "2022-12-31",
+  "timezone": "Asia/Kolkata",
+  "calendar_complete": false,
+  "review_status": "partial",
+  "supersedes_version": null,
+  "change_record": "Initial 2022 snapshot from NSE/CMTR/50560 annual holiday list and NSE/CMTR/54023 Diwali Muhurat timings. Marked calendar_complete=false because an exhaustive sweep of all other 2022 NSE CMTR circulars has not been completed.",
+  "sources": [
+    {
+      "source_id": "nse_cmtr_50560",
+      "source_url": "https://nsearchives.nseindia.com/content/circulars/CMTR50560.pdf",
+      "title": "Trading holidays for the calendar year 2022",
+      "circular_ref": "NSE/CMTR/50560 (Circular Ref. No: 117/2021)",
+      "published_on": "2021-12-10",
+      "retrieved_at_utc": "2027-01-02T06:06:44+00:00",
+      "covered_from": "2022-01-01",
+      "covered_to": "2022-12-31",
+      "exchange_segment": "Capital Market",
+      "timezone": "Asia/Kolkata",
+      "sha256": "731a4f0f3b3633e53ff344ffda23dab0277c4a6608f5a6da8874f931c9be4ead",
+      "review_status": "verified",
+      "notes": "13 weekday holidays (incl. Diwali-Laxmi Pujan Muhurat) + 5 weekend festivals."
+    },
+    {
+      "source_id": "nse_cmtr_54023",
+      "source_url": "https://nsearchives.nseindia.com/content/circulars/CMTR54023.pdf",
+      "title": "Muhurat Trading session on account of Diwali",
+      "circular_ref": "NSE/CMTR/54023 (Circular Ref. No: 124/2022)",
+      "published_on": "2022-10-11",
+      "retrieved_at_utc": "2027-01-02T06:07:23+00:00",
+      "covered_from": "2022-10-24",
+      "covered_to": "2022-10-24",
+      "exchange_segment": "Capital Market",
+      "timezone": "Asia/Kolkata",
+      "sha256": "01e579eac8e2dd4a870a9ebc9f08d60bc26fae28d0d35cf58891bf2a2964e0c7",
+      "review_status": "verified",
+      "notes": "Pre-open 18:00-18:08 IST, Normal Market 18:15-19:15 IST (5m bar-starts 18:15-19:10)."
+    }
+  ],
+  "schedule_windows": [
+    {
+      "schedule_id": "nse_eq_pre_cas_v2",
+      "version": "2.0",
+      "effective_from": "2022-01-01",
+      "effective_to": "2022-12-31",
+      "source_refs": ["nse_cmtr_50560"],
+      "notes": "Pre-CAS regular trading 09:15-15:30 IST (bar-starts 09:15-15:25); unverified until full-year circular sweep.",
+      "continuous_start": "09:15:00",
+      "continuous_end": "15:25:00",
+      "is_verified": false
+    }
+  ],
+  "day_rules": [
+    {"trading_date": "2022-01-26", "day_type": "exchange_holiday", "reason": "Republic Day", "source_refs": ["nse_cmtr_50560"], "is_verified": true},
+    {"trading_date": "2022-03-01", "day_type": "exchange_holiday", "reason": "Mahashivratri", "source_refs": ["nse_cmtr_50560"], "is_verified": true},
+    {"trading_date": "2022-03-18", "day_type": "exchange_holiday", "reason": "Holi", "source_refs": ["nse_cmtr_50560"], "is_verified": true},
+    {"trading_date": "2022-04-14", "day_type": "exchange_holiday", "reason": "Dr. Baba Saheb Ambedkar Jayanti / Mahavir Jayanti", "source_refs": ["nse_cmtr_50560"], "is_verified": true},
+    {"trading_date": "2022-04-15", "day_type": "exchange_holiday", "reason": "Good Friday", "source_refs": ["nse_cmtr_50560"], "is_verified": true},
+    {"trading_date": "2022-05-03", "day_type": "exchange_holiday", "reason": "Id-Ul-Fitr (Ramzan ID)", "source_refs": ["nse_cmtr_50560"], "is_verified": true},
+    {"trading_date": "2022-08-09", "day_type": "exchange_holiday", "reason": "Moharram", "source_refs": ["nse_cmtr_50560"], "is_verified": true},
+    {"trading_date": "2022-08-15", "day_type": "exchange_holiday", "reason": "Independence Day", "source_refs": ["nse_cmtr_50560"], "is_verified": true},
+    {"trading_date": "2022-08-31", "day_type": "exchange_holiday", "reason": "Ganesh Chaturthi", "source_refs": ["nse_cmtr_50560"], "is_verified": true},
+    {"trading_date": "2022-10-05", "day_type": "exchange_holiday", "reason": "Dussehra", "source_refs": ["nse_cmtr_50560"], "is_verified": true},
+    {
+      "trading_date": "2022-10-24",
+      "day_type": "muhurat_session",
+      "reason": "Diwali-Laxmi Pujan Muhurat Trading Session",
+      "source_refs": ["nse_cmtr_50560", "nse_cmtr_54023"],
+      "pre_open_start": "18:00:00",
+      "pre_open_end": "18:08:00",
+      "continuous_start": "18:15:00",
+      "continuous_end": "19:10:00",
+      "expected_schedule_id": "nse_cm_2022_muhurat_v1",
+      "is_verified": true
+    },
+    {"trading_date": "2022-10-26", "day_type": "exchange_holiday", "reason": "Diwali-Balipratipada", "source_refs": ["nse_cmtr_50560"], "is_verified": true},
+    {"trading_date": "2022-11-08", "day_type": "exchange_holiday", "reason": "Gurunanak Jayanti", "source_refs": ["nse_cmtr_50560"], "is_verified": true}
+  ],
+  "weekend_holidays": [
+    {"date": "2022-04-10", "description": "Ram Navami"},
+    {"date": "2022-05-01", "description": "Maharashtra Day"},
+    {"date": "2022-07-10", "description": "Bakri Id"},
+    {"date": "2022-10-02", "description": "Mahatma Gandhi Jayanti"},
+    {"date": "2022-12-25", "description": "Christmas"}
+  ],
+  "pending_dates": []
+}

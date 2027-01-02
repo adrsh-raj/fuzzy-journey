@@ -6,10 +6,12 @@ import hashlib
 import json
 import os
 import re
+import tempfile
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from fuzzy_journey.data.models import (
     InstrumentRecord,
@@ -36,22 +38,91 @@ def compute_sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def _write_once_atomically(output_path: Path, encoded: bytes) -> None:
+    """Create an artifact atomically without ever replacing existing evidence."""
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    if output_path.exists():
+        if output_path.read_bytes() == encoded:
+            return
+        raise FileExistsError(
+            f"Refusing to overwrite immutable artifact {output_path.name}; "
+            "use a new content-addressed or run-specific filename."
+        )
+
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{output_path.name}.", suffix=".tmp", dir=output_path.parent
+    )
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(encoded)
+            handle.flush()
+            os.fsync(handle.fileno())
+        try:
+            os.link(tmp_path, output_path)
+        except FileExistsError:
+            if output_path.read_bytes() != encoded:
+                raise FileExistsError(
+                    f"Refusing to overwrite immutable artifact {output_path.name}."
+                ) from None
+        dir_fd = os.open(output_path.parent, os.O_RDONLY)
+        try:
+            os.fsync(dir_fd)
+        finally:
+            os.close(dir_fd)
+    finally:
+        tmp_path.unlink(missing_ok=True)
+
+
+def _exchange_date_from_utc(raw_timestamp: str) -> date:
+    normalized = raw_timestamp.strip().replace("Z", "+00:00")
+    parsed = datetime.fromisoformat(normalized)
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        raise ValueError("Provider retrieval timestamp must be timezone-aware.")
+    return parsed.astimezone(ZoneInfo("Asia/Kolkata")).date()
+
+
 def save_raw_bytes(output_path: Path, raw_bytes: bytes) -> str:
-    """Atomically persist raw provider bytes and return their SHA256 digest."""
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = output_path.with_name(f".{output_path.name}.tmp")
-    tmp_path.write_bytes(raw_bytes)
-    os.replace(tmp_path, output_path)
-    return compute_sha256(raw_bytes)
+    """Persist immutable raw provider bytes (WORM) and return their SHA256 digest."""
+    checksum = compute_sha256(raw_bytes)
+    _write_once_atomically(output_path, raw_bytes)
+    return checksum
 
 
-def write_json_artifact(output_path: Path, payload: Mapping[str, object]) -> None:
-    """Atomically persist a deterministic UTF-8 JSON artifact."""
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = output_path.with_name(f".{output_path.name}.tmp")
-    encoded = json.dumps(payload, indent=2, sort_keys=True) + "\n"
-    tmp_path.write_text(encoded, encoding="utf-8")
-    os.replace(tmp_path, output_path)
+def _content_addressed_path(output_path: Path, encoded: bytes) -> Path:
+    """Keep colliding immutable artifacts by assigning a SHA-256-suffixed path."""
+    if not output_path.exists() or output_path.read_bytes() == encoded:
+        return output_path
+    digest = compute_sha256(encoded)
+    candidate = output_path.with_name(f"{output_path.stem}_{digest[:16]}{output_path.suffix}")
+    if candidate.exists() and candidate.read_bytes() != encoded:
+        raise FileExistsError(f"Content-addressed artifact collision at {candidate.name}.")
+    return candidate
+
+
+def write_json_artifact(output_path: Path, payload: Mapping[str, object]) -> Path:
+    """Atomically persist deterministic UTF-8 JSON without overwriting existing evidence."""
+    encoded = (json.dumps(payload, indent=2, sort_keys=True, allow_nan=False) + "\n").encode(
+        "utf-8"
+    )
+    resolved_path = _content_addressed_path(output_path, encoded)
+    _write_once_atomically(resolved_path, encoded)
+    return resolved_path
+
+
+def write_manifest_artifact(output_path: Path, payload: Mapping[str, object]) -> Path:
+    """Write a manifest plus detached checksum for accidental-tamper detection.
+
+    A detached checksum is not a signature: independently pin or back up the sidecar
+    to detect an actor who can edit both the manifest and its sidecar.
+    """
+    manifest_path = write_json_artifact(output_path, payload)
+    digest = compute_sha256(manifest_path.read_bytes())
+    _write_once_atomically(
+        manifest_path.with_suffix(manifest_path.suffix + ".sha256"),
+        (digest + "\n").encode("ascii"),
+    )
+    return manifest_path
 
 
 def build_manifest(
@@ -140,9 +211,10 @@ def fetch_and_persist_instruments(
     """Fetch public BOD instrument master, save raw bytes verbatim, and write manifest."""
     result = provider.get_instruments()
     metadata = provider.get_provider_metadata()
-    stamp = result.downloaded_at_utc[:10]
+    stamp = _exchange_date_from_utc(result.downloaded_at_utc).isoformat()
     raw_rel = Path("raw") / metadata.provider / "instruments" / f"NSE_{stamp}.json.gz"
-    raw_path = output_dir / raw_rel
+    raw_path = _content_addressed_path(output_dir / raw_rel, result.raw_body)
+    raw_rel = raw_path.relative_to(output_dir)
     checksum = save_raw_bytes(raw_path, result.raw_body)
 
     manifest = build_manifest(
@@ -159,7 +231,7 @@ def fetch_and_persist_instruments(
         source_commit_sha=source_commit_sha,
     )
     manifest_path = output_dir / "manifests" / f"instruments_{metadata.provider}_{stamp}.json"
-    write_json_artifact(manifest_path, manifest.to_dict())
+    manifest_path = write_manifest_artifact(manifest_path, manifest.to_dict())
     return InstrumentIngestionResult(
         instruments=result.instruments,
         total_raw_records=result.total_raw_records,
@@ -213,6 +285,24 @@ def fetch_and_persist_sample_history(
         to_date=to_date,
         instruments=instruments,
     )
+    if not isinstance(historical_cas_eligibility_confirmed, bool):
+        raise ValueError("historical_cas_eligibility_confirmed must be an actual bool.")
+    if not isinstance(result.retrieved_at_utc, str) or not result.retrieved_at_utc.strip():
+        raise ValueError("Provider retrieved_at_utc watermark must be a non-empty ISO string.")
+    try:
+        parsed_watermark = datetime.fromisoformat(
+            result.retrieved_at_utc.strip().replace("Z", "+00:00")
+        )
+    except ValueError as exc:
+        raise ValueError("Provider retrieved_at_utc watermark is invalid ISO 8601.") from exc
+    if parsed_watermark.tzinfo is None or parsed_watermark.utcoffset() is None:
+        raise ValueError("Provider retrieved_at_utc watermark must include a timezone offset.")
+    for candle_index, candle in enumerate(result.candles):
+        timestamp = candle.timestamp
+        if timestamp.tzinfo is None or timestamp.utcoffset() is None:
+            raise ValueError(
+                f"Provider candle {candle_index} timestamp must include a timezone offset."
+            )
     eff_cas_eligible = cas_eligible
     eff_cas_status = cas_eligible_status
     eff_cas_as_of = cas_eligible_as_of_date
@@ -225,13 +315,19 @@ def fetch_and_persist_sample_history(
             eff_cas_eligible = matched.cas_eligible
             eff_cas_status = matched.cas_eligible_status
             if eff_cas_as_of is None:
-                eff_cas_as_of = _parse_optional_iso_date(matched.downloaded_at)
+                try:
+                    eff_cas_as_of = _exchange_date_from_utc(matched.downloaded_at)
+                except ValueError as exc:
+                    raise ValueError(
+                        "Instrument master downloaded_at must be timezone-aware."
+                    ) from exc
 
     metadata = provider.get_provider_metadata()
     safe_key = _safe_slug(result.instrument_key)
     filename = f"{safe_key}_{interval}_{from_date.isoformat()}_{to_date.isoformat()}.json"
     raw_rel = Path("raw") / metadata.provider / "historical" / filename
-    raw_path = output_dir / raw_rel
+    raw_path = _content_addressed_path(output_dir / raw_rel, result.raw_body)
+    raw_rel = raw_path.relative_to(output_dir)
     checksum = save_raw_bytes(raw_path, result.raw_body)
 
     raw_report = validate_candles(
@@ -318,8 +414,8 @@ def fetch_and_persist_sample_history(
         historical_cas_eligibility_status=validation_report.historical_cas_eligibility_status,
         source_commit_sha=source_commit_sha,
     )
-    write_json_artifact(manifest_path, manifest.to_dict())
-    write_json_artifact(validation_path, validation_report.to_dict())
+    manifest_path = write_manifest_artifact(manifest_path, manifest.to_dict())
+    validation_path = write_json_artifact(validation_path, validation_report.to_dict())
     return SampleHistoryIngestionResult(
         http_status=result.http_status,
         raw_path=raw_path,

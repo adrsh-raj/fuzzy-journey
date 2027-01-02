@@ -478,7 +478,9 @@ def test_f4_controlled_versions_and_deterministic_config_hash() -> None:
 
     # Changing any behavior-affecting parameter changes config_hash.
     assert FeatureConfig(rsi_period=7).config_hash != cfg_a.config_hash
-    assert FeatureConfig(min_burn_in_bars=120).config_hash != cfg_a.config_hash
+    # Requests below the indicator floor resolve to the same effective policy/hash.
+    assert FeatureConfig(min_burn_in_bars=120).config_hash == cfg_a.config_hash
+    assert FeatureConfig(min_burn_in_bars=300).config_hash != cfg_a.config_hash
     assert FeatureConfig(volatility_regime_low_percentile=20).config_hash != cfg_a.config_hash
 
     # Verify independent canonical SHA-256 computation.

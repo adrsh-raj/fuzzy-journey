@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 from collections import deque
+from statistics import median
 
 
 class RollingVolumeIndicator:
@@ -70,3 +71,102 @@ class RollingVolumeIndicator:
         else:
             volume_sma = None
         return volume_sma, relative_volume
+
+
+class SameSlotRelativeVolumeIndicator:
+    """Compare each 5-minute slot with its own previous-session volume history.
+
+    Current-session volume is evaluated before it is appended. Only exact matching
+    IST HH:MM slots from prior observed sessions enter the median. Missing slots
+    are skipped rather than imputed.
+    """
+
+    def __init__(self, lookback_sessions: int = 20, min_sessions: int = 10) -> None:
+        if (
+            isinstance(lookback_sessions, bool)
+            or not isinstance(lookback_sessions, int)
+            or lookback_sessions <= 0
+        ):
+            raise ValueError("lookback_sessions must be a positive integer.")
+        if (
+            isinstance(min_sessions, bool)
+            or not isinstance(min_sessions, int)
+            or min_sessions <= 0
+            or min_sessions > lookback_sessions
+        ):
+            raise ValueError("min_sessions must be positive and no greater than lookback_sessions.")
+        self._lookback_sessions = lookback_sessions
+        self._min_sessions = min_sessions
+        self._history: dict[str, deque[tuple[str, int]]] = {}
+
+    def clone(self) -> SameSlotRelativeVolumeIndicator:
+        """Return an independent copy of every time-slot history."""
+        copied = SameSlotRelativeVolumeIndicator(self._lookback_sessions, self._min_sessions)
+        copied._history = {
+            slot: deque(values, maxlen=self._lookback_sessions)
+            for slot, values in self._history.items()
+        }
+        return copied
+
+    def update_with_diagnostics(
+        self,
+        session_date: str,
+        session_time: str,
+        volume: int,
+        *,
+        slot_identity: str | None = None,
+    ) -> tuple[float | None, float | None, int, str, str]:
+        """Return ``(median, relative, sample_count, slot_identity, diagnostic)``.
+
+        Diagnostic values:
+        - ``"OK"``: valid prior median > 0 and relative ratio computed.
+        - ``"INSUFFICIENT_HISTORY"``: fewer than ``min_sessions`` prior sessions.
+        - ``"ZERO_MEDIAN_BASELINE"``: enough prior sessions, but median volume is 0.
+        """
+        if not isinstance(session_date, str) or len(session_date) != 10:
+            raise ValueError("session_date must be an ISO YYYY-MM-DD string.")
+        if not isinstance(session_time, str) or len(session_time) < 5:
+            raise ValueError("session_time must contain an HH:MM slot.")
+        if isinstance(volume, bool) or not isinstance(volume, int) or volume < 0:
+            raise ValueError("volume must be a non-negative integer.")
+
+        slot = slot_identity if (slot_identity and slot_identity.strip()) else session_time[:5]
+        history = self._history.setdefault(slot, deque(maxlen=self._lookback_sessions))
+        prior_volumes = [
+            prior_volume for prior_date, prior_volume in history if prior_date < session_date
+        ][-self._lookback_sessions :]
+        sample_count = len(prior_volumes)
+        baseline: float | None = None
+        relative: float | None = None
+        if sample_count < self._min_sessions:
+            diagnostic = "INSUFFICIENT_HISTORY"
+        else:
+            baseline = float(median(prior_volumes))
+            if baseline > 0.0:
+                relative = volume / baseline
+                if not math.isfinite(relative):
+                    raise OverflowError("same-slot relative volume became non-finite.")
+                diagnostic = "OK"
+            else:
+                diagnostic = "ZERO_MEDIAN_BASELINE"
+
+        if not any(prior_date == session_date for prior_date, _ in history):
+            history.append((session_date, volume))
+        return baseline, relative, sample_count, slot, diagnostic
+
+    def update(
+        self,
+        session_date: str,
+        session_time: str,
+        volume: int,
+        *,
+        slot_identity: str | None = None,
+    ) -> tuple[float | None, float | None]:
+        """Return the prior-session median and current-to-median ratio."""
+        baseline, relative, _, _, _ = self.update_with_diagnostics(
+            session_date,
+            session_time,
+            volume,
+            slot_identity=slot_identity,
+        )
+        return baseline, relative

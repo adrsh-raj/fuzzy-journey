@@ -15,6 +15,10 @@ from typing import Literal
 from zoneinfo import ZoneInfo
 
 from fuzzy_journey.data.canonical.models import CanonicalCandle
+from fuzzy_journey.data.corporate_actions.models import (
+    AdjustmentPolicyError,
+    resolve_price_basis,
+)
 from fuzzy_journey.data.validation.candles import ExchangeCalendar
 from fuzzy_journey.data.validation.schedules import (
     CAS_INITIAL_EFFECTIVE_DATE,
@@ -201,6 +205,9 @@ class SessionContext:
     quarantined_slots_by_date: Mapping[date, tuple[str, ...]] = field(
         default_factory=lambda: MappingProxyType({})
     )
+    allowed_price_bases: frozenset[str] | None = None
+    corporate_action_ex_dates: frozenset[date] = frozenset()
+    block_unhandled_corporate_actions: bool = True
 
     def __post_init__(self) -> None:
         frozen_cal = _freeze_calendar(self.calendar)
@@ -340,12 +347,36 @@ class SessionContext:
             copied_q[day] = tuple(sorted(set(raw_slots)))
         object.__setattr__(self, "quarantined_slots_by_date", MappingProxyType(copied_q))
 
+        if self.allowed_price_bases is not None:
+            if isinstance(
+                self.allowed_price_bases, (str, bytes, bytearray, Mapping)
+            ) or not isinstance(self.allowed_price_bases, Collection):
+                raise TypeError("allowed_price_bases must be a collection of PriceBasis names.")
+            normalized_bases: set[str] = set()
+            for item in self.allowed_price_bases:
+                if not isinstance(item, str):
+                    raise TypeError("allowed_price_bases entries must be str.")
+                try:
+                    normalized_bases.add(resolve_price_basis(item).value)
+                except AdjustmentPolicyError as exc:
+                    raise ValueError(str(exc)) from exc
+            if not normalized_bases:
+                raise ValueError("allowed_price_bases must not be empty when specified.")
+            object.__setattr__(self, "allowed_price_bases", frozenset(normalized_bases))
+
+        frozen_ex_dates = _freeze_date_set(
+            self.corporate_action_ex_dates, "corporate_action_ex_dates"
+        )
+        object.__setattr__(self, "corporate_action_ex_dates", frozen_ex_dates)
+        if not isinstance(self.block_unhandled_corporate_actions, bool):
+            raise TypeError("block_unhandled_corporate_actions must be a bool.")
+
     @property
     def is_calendar_authoritative(self) -> bool:
         """True only when a trusted calendar establishes holidays/trading dates."""
         if self.calendar is None:
             return False
-        return self.calendar.calendar_complete or self.calendar.known_trading_dates is not None
+        return self.calendar.calendar_complete or bool(self.calendar.known_trading_dates)
 
     @property
     def calendar_validation_status(self) -> CalendarValidationStatus:

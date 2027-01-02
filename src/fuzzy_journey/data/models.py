@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
-from datetime import datetime
+from datetime import date, datetime
+from zoneinfo import ZoneInfo
 
 
 @dataclass(frozen=True)
@@ -24,10 +25,141 @@ class InstrumentRecord:
     downloaded_at: str
     cas_eligible: bool | None = None
     cas_eligible_status: str = "missing"  # "eligible" | "not_eligible" | "missing" | "malformed"
+    # Official Upstox instrument docs do not specify tick_size units (rupees vs paise).
+    # Preserve raw provider values and refuse implicit conversion/rounding while unconfirmed.
+    tick_size_unit_status: str = "unconfirmed"  # "unconfirmed" | "verified"
 
     def to_dict(self) -> dict[str, object]:
         """Serialize to a JSON-compatible dictionary."""
         return asdict(self)
+
+
+@dataclass(frozen=True)
+class InstrumentIdentityChange:
+    """Documented historical symbol, ISIN, or instrument-key transition record."""
+
+    effective_date: date
+    # "symbol_change"|"isin_change"|"instrument_key_change"|"merger"|"demerger"
+    change_type: str
+    previous_value: str
+    new_value: str
+    source: str
+    source_sha256: str | None = None
+    notes: str = ""
+
+    def to_dict(self) -> dict[str, object]:
+        """Serialize to a JSON-compatible dictionary."""
+        return {
+            "effective_date": self.effective_date.isoformat(),
+            "change_type": self.change_type,
+            "previous_value": self.previous_value,
+            "new_value": self.new_value,
+            "source": self.source,
+            "source_sha256": self.source_sha256,
+            "notes": self.notes,
+        }
+
+
+@dataclass(frozen=True)
+class InstrumentLifecycle:
+    """Evidenced listing/delisting active-life metadata for one NSE_EQ instrument.
+
+    Today's BOD instrument master snapshot does NOT prove historical universe
+    membership. Set ``verified=True`` only when listing/delisting boundaries are
+    backed by authoritative exchange/issuer evidence.
+    """
+
+    instrument_key: str
+    listing_date: date | None = None
+    delisting_date: date | None = None
+    verified: bool = False
+    source: str | None = None
+    source_sha256: str | None = None
+    retrieved_at_utc: str | None = None
+    identity_changes: tuple[InstrumentIdentityChange, ...] = ()
+    notes: str = ""
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.verified, bool):
+            raise TypeError("InstrumentLifecycle.verified must be an actual bool.")
+        if (
+            self.listing_date is not None
+            and self.delisting_date is not None
+            and self.delisting_date < self.listing_date
+        ):
+            raise ValueError("delisting_date cannot precede listing_date.")
+        if self.verified and (not self.source or not self.source.strip()):
+            raise ValueError("Verified InstrumentLifecycle requires a non-empty source reference.")
+
+    @property
+    def has_verified_provenance(self) -> bool:
+        """Whether lifecycle claims have a source digest and timezone-aware retrieval cut-off."""
+        if not self.verified or not self.source or not self.source.strip():
+            return False
+        digest = self.source_sha256
+        if (
+            not isinstance(digest, str)
+            or len(digest) != 64
+            or any(ch not in "0123456789abcdef" for ch in digest)
+        ):
+            return False
+        raw_retrieved_at = self.retrieved_at_utc
+        if raw_retrieved_at is None or not raw_retrieved_at.strip():
+            return False
+        try:
+            normalized = raw_retrieved_at.strip()
+            if normalized.endswith("Z"):
+                normalized = normalized[:-1] + "+00:00"
+            retrieved = datetime.fromisoformat(normalized)
+        except (ValueError, TypeError):
+            return False
+        utc_offset = retrieved.utcoffset()
+        return (
+            retrieved.tzinfo is not None
+            and utc_offset is not None
+            and utc_offset.total_seconds() == 0
+        )
+
+    def is_active_on(self, trading_date: date) -> bool | None:
+        """Return activity only where verified lifecycle evidence covers the date.
+
+        A delisting date alone cannot establish how early an instrument was listed.
+        Absence of a delisting date only supports activity through the evidence
+        retrieval cut-off; later dates remain unassessed.
+        """
+        if not self.has_verified_provenance:
+            return None
+        if self.delisting_date is not None and trading_date > self.delisting_date:
+            return False
+        if self.listing_date is None:
+            return None
+        if trading_date < self.listing_date:
+            return False
+        raw_retrieved_at = self.retrieved_at_utc
+        if raw_retrieved_at is None:
+            return None
+        normalized = raw_retrieved_at.strip()
+        if normalized.endswith("Z"):
+            normalized = normalized[:-1] + "+00:00"
+        retrieved = datetime.fromisoformat(normalized)
+        evidence_through = retrieved.astimezone(ZoneInfo("Asia/Kolkata")).date()
+        if trading_date > evidence_through:
+            return None
+        return True
+
+    def to_dict(self) -> dict[str, object]:
+        """Serialize to a JSON-compatible dictionary."""
+        return {
+            "instrument_key": self.instrument_key,
+            "listing_date": self.listing_date.isoformat() if self.listing_date else None,
+            "delisting_date": self.delisting_date.isoformat() if self.delisting_date else None,
+            "verified": self.verified,
+            "source": self.source,
+            "source_sha256": self.source_sha256,
+            "retrieved_at_utc": self.retrieved_at_utc,
+            "identity_changes": [c.to_dict() for c in self.identity_changes],
+            "notes": self.notes,
+        }
 
 
 @dataclass(frozen=True)

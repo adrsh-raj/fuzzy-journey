@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "fuzzy-journey"
 version = "0.1.0"
-description = "AI-assisted NSE cash-equity trading intelligence research platform (Phase 3 feature engine in progress)."
+description = "AI-assisted NSE cash-equity trading intelligence research platform."
 readme = "README.md"
 requires-python = ">=3.11,<3.12"
 dependencies = [

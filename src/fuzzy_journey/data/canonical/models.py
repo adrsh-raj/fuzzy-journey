@@ -9,13 +9,26 @@ from types import MappingProxyType
 
 CANONICAL_SCHEMA_VERSION = "1.0"
 DEFAULT_NORMALIZATION_VERSION = "1.0"
+MANIFEST_DIGEST_VERSION = "1.0"
+# Honest trust-level labels (see ADR 0002):
+# Detached SHA-256 sidecars detect accidental or one-sided edits ONLY. They are NOT
+# digital signatures and must never be labeled AUTHENTICATED without an external trusted key.
+MANIFEST_TRUST_TAMPER_EVIDENT = "TAMPER_EVIDENT_ONLY"
+MANIFEST_TRUST_UNSIGNED_LEGACY = "UNSIGNED_LEGACY"
 # Documented reviewable heuristic (aligned with NSE equity wide intrabar circuit bands).
 # Never discards or alters rows; only attaches HIGH_INTRABAR_RANGE_OUTLIER for review.
 DEFAULT_OUTLIER_MAX_BAR_RANGE_PCT = 0.20
 
 # Operational execution timestamp intentionally excluded from replay equivalence so
 # re-running identical data later does not raise a spurious conflict.
-REPLAY_EQUIVALENCE_EXCLUDED_FIELDS: tuple[str, ...] = ("ingested_at_utc",)
+REPLAY_EQUIVALENCE_EXCLUDED_FIELDS: tuple[str, ...] = (
+    "ingested_at_utc",
+    "original_source_timestamp",
+    "source_raw_sha256",
+    "source_record_index",
+    "trading_symbol",
+    "cas_eligible_status",
+)
 
 
 class RowOutcome(StrEnum):
@@ -62,24 +75,24 @@ class CanonicalCandle:
     quality_flags: tuple[str, ...] = ()
 
     def replay_equivalence_map(self) -> dict[str, object]:
-        """Return all material persisted fields used for replay-equivalence checks.
+        """Return canonical market-observation fields used for replay equivalence.
 
-        Includes all 28 material columns stored in ``canonical_candles``:
-        financial observations, timestamps/instrument identity, session/CAS metadata,
-        normalized ``quality_flags``, schema version, and source provenance.
-        Only operational execution metadata (``ingested_at_utc``) is excluded.
+        Delivery-specific evidence (``source_raw_sha256``, ``source_record_index``,
+        ``original_source_timestamp``, and ``trading_symbol``) is intentionally
+        excluded and retained separately in ``canonical_observations``. The current
+        BOD ``cas_eligible_status`` is retrieval-time instrument metadata, not a
+        historical candle attribute, so it is excluded from market-observation identity.
+        The operational ``ingested_at_utc`` timestamp is also excluded.
         """
         return {
             "exchange": self.exchange,
             "segment": self.segment,
             "instrument_key": self.instrument_key,
-            "trading_symbol": self.trading_symbol,
             "interval": self.interval,
             "bar_start_utc": self.bar_start_utc,
             "bar_end_utc": self.bar_end_utc,
             "exchange_local_date": self.exchange_local_date,
             "exchange_local_time": self.exchange_local_time,
-            "original_source_timestamp": self.original_source_timestamp,
             "open": self.open,
             "high": self.high,
             "low": self.low,
@@ -89,15 +102,17 @@ class CanonicalCandle:
             "session_class": self.session_class,
             "session_classification_version": self.session_classification_version,
             "session_schedule_id": self.session_schedule_id,
-            "cas_eligible_status": self.cas_eligible_status,
+            # Current BOD eligibility is delivery-time metadata, not historical bar identity.
             "historical_cas_eligibility_status": self.historical_cas_eligibility_status,
             "provider": self.provider,
-            "source_raw_sha256": self.source_raw_sha256,
-            "source_record_index": self.source_record_index,
             "corporate_action_adjustment_status": self.corporate_action_adjustment_status,
             "normalization_version": self.normalization_version,
             "schema_version": self.schema_version,
-            "quality_flags": tuple(sorted(set(self.quality_flags))),
+            # Exclude delivery-offset formatting flag so identical UTC instants delivered
+            # with different timezone offsets (+05:30 vs Z) are semantic duplicates (F5).
+            "quality_flags": tuple(
+                sorted(f for f in set(self.quality_flags) if f != "NON_EXCHANGE_SOURCE_OFFSET")
+            ),
         }
 
     def to_dict(self) -> dict[str, object]:
@@ -179,6 +194,67 @@ class SourceManifestRef:
     cas_eligible_status: str
     cas_eligible_as_of_date: str | None
     provenance: str
+    retrieved_at_utc: str
+    isin: str | None = None
+    schema_version: str = "1.0"
+    manifest_semantic_sha256: str = ""
+    manifest_digest_version: str = MANIFEST_DIGEST_VERSION
+    integrity_status: str = MANIFEST_TRUST_TAMPER_EVIDENT
+
+
+@dataclass(frozen=True)
+class CanonicalObservationRecord:
+    """Append-only source delivery provenance linked to one canonical candle."""
+
+    observation_id: int
+    canonical_candle_id: int
+    provider: str
+    source_raw_sha256: str
+    source_record_index: int
+    original_source_timestamp: str
+    trading_symbol: str | None
+    raw_file_path: str
+    manifest_file_path: str
+    retrieved_at_utc: str
+    delivery_classification: str
+    from_date: str | None = None
+    to_date: str | None = None
+
+    def to_dict(self) -> dict[str, object]:
+        """Serialize to a deterministic JSON-compatible dictionary."""
+        return asdict(self)
+
+
+@dataclass(frozen=True)
+class ObservationRevisionRecord:
+    """Append-only changed-value vendor delivery linked to the preserved canonical row."""
+
+    revision_id: int
+    canonical_candle_id: int
+    prior_source_raw_sha256: str
+    prior_source_record_index: int
+    incoming_source_raw_sha256: str
+    incoming_source_record_index: int
+    provider: str
+    instrument_key: str
+    interval: str
+    bar_start_utc: str
+    normalization_version: str
+    classification: str
+    changed_fields: tuple[str, ...]
+    raw_payload_json: str
+    raw_file_path: str
+    manifest_file_path: str
+    from_date: str | None
+    to_date: str | None
+    retrieved_at_utc: str
+    ingested_at_utc: str
+
+    def to_dict(self) -> dict[str, object]:
+        """Serialize to a deterministic JSON-compatible dictionary."""
+        payload = asdict(self)
+        payload["changed_fields"] = list(self.changed_fields)
+        return payload
 
 
 @dataclass(frozen=True)

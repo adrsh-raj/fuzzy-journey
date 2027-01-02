@@ -42,8 +42,15 @@ from fuzzy_journey.data.canonical import (
     normalize_raw_artifact,
     resolve_and_verify_raw_artifact,
 )
-from fuzzy_journey.data.ingestion.pipeline import write_json_artifact
+from fuzzy_journey.data.ingestion.pipeline import write_manifest_artifact
+from fuzzy_journey.data.instruments import WatchlistError, parse_instrument_master
+from fuzzy_journey.data.models import InstrumentRecord
 from fuzzy_journey.data.storage import SQLiteCanonicalStore
+from fuzzy_journey.data.validation import (
+    CalendarError,
+    ExchangeCalendar,
+    load_exchange_calendar_json,
+)
 
 _SAFE_SLUG = re.compile(r"[^A-Za-z0-9._-]+")
 
@@ -106,6 +113,32 @@ def _resolve_data_dir(
     return Path("./data")
 
 
+def _load_calendar(path: Path | None) -> ExchangeCalendar | None:
+    if path is None:
+        return None
+    try:
+        return load_exchange_calendar_json(path)
+    except CalendarError as exc:
+        raise CanonicalPipelineError(str(exc)) from exc
+
+
+def _load_instruments_master(path: Path | None) -> tuple[InstrumentRecord, ...] | None:
+    if path is None:
+        return None
+    if not path.is_file():
+        raise RawArtifactVerificationError(f"Instrument master file not found: {path.name}.")
+    try:
+        raw = path.read_bytes()
+        records, _ = parse_instrument_master(
+            raw,
+            source_url="local_verified_bod_snapshot",
+            downloaded_at="1970-01-01T00:00:00+00:00",
+        )
+    except (OSError, WatchlistError) as exc:
+        raise RawArtifactVerificationError(f"Failed to parse instrument master: {exc}") from exc
+    return records
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Normalize an existing Phase 1 raw historical artifact into canonical SQLite."
@@ -138,6 +171,38 @@ def build_parser() -> argparse.ArgumentParser:
         type=float,
         default=DEFAULT_OUTLIER_MAX_BAR_RANGE_PCT,
         help="Reviewable intrabar (high-low)/open flag threshold (default: 0.20; never discards)",
+    )
+    parser.add_argument(
+        "--calendar-file",
+        type=Path,
+        default=None,
+        help="Optional JSON exchange calendar (holidays, known_trading_dates, special_sessions)",
+    )
+    parser.add_argument(
+        "--historical-cas-eligibility-confirmed",
+        action="store_true",
+        help="Declare that historical CAS eligibility evidence is independently confirmed",
+    )
+    parser.add_argument(
+        "--allow-unsigned-manifest",
+        action="store_true",
+        help="Explicitly permit a legacy Phase 1 manifest without a detached SHA-256 sidecar",
+    )
+    parser.add_argument(
+        "--instrument-master-raw",
+        type=Path,
+        default=None,
+        help="Optional BOD NSE.json.gz/JSON snapshot to verify (key, symbol, ISIN) before write",
+    )
+    parser.add_argument(
+        "--expected-bod-sha256",
+        default=None,
+        help="Optional expected SHA-256 hex digest of --instrument-master-raw",
+    )
+    parser.add_argument(
+        "--allow-quarantine",
+        action="store_true",
+        help="Return success when rows were quarantined (source conflicts still return exit 2)",
     )
     parser.add_argument(
         "--dry-run",
@@ -175,12 +240,23 @@ def main(argv: Sequence[str] | None = None) -> int:
             if args.db_path is not None
             else (data_dir / "canonical" / "fuzzy_journey.sqlite3")
         )
-        source = load_phase1_manifest(args.manifest, data_dir=data_dir)
+        instruments = _load_instruments_master(args.instrument_master_raw)
+        source = load_phase1_manifest(
+            args.manifest,
+            data_dir=data_dir,
+            allow_unsigned_manifest=bool(args.allow_unsigned_manifest),
+            instruments=instruments,
+            expected_bod_master_sha256=args.expected_bod_sha256,
+            bod_master_raw_path=args.instrument_master_raw,
+        )
+        calendar = _load_calendar(args.calendar_file)
         raw_bytes = resolve_and_verify_raw_artifact(source, data_dir=data_dir)
         batch = normalize_raw_artifact(
             source,
             raw_bytes,
             normalization_version=args.normalization_version,
+            calendar=calendar,
+            historical_cas_eligibility_confirmed=bool(args.historical_cas_eligibility_confirmed),
             outlier_max_bar_range_pct=args.outlier_max_range_pct,
         )
         commit_sha = _detect_source_commit_sha()
@@ -199,15 +275,22 @@ def main(argv: Sequence[str] | None = None) -> int:
             to_part = source.to_date or "na"
             out_name = (
                 f"canonical_{_safe_slug(source.provider)}_{safe_key}_"
-                f"{source.interval}_{from_part}_{to_part}_nv{norm_slug}.json"
+                f"{source.interval}_{from_part}_{to_part}_nv{norm_slug}_{summary.run_id}.json"
             )
             out_path = data_dir / "manifests" / out_name
-            write_json_artifact(out_path, summary.to_dict())
-            manifest_rel_out = str(Path("manifests") / out_name)
+            out_path = write_manifest_artifact(out_path, summary.to_dict())
+            manifest_rel_out = str(out_path.relative_to(data_dir))
 
         output = summary.to_dict()
         output["canonical_manifest_path"] = manifest_rel_out
+        output["manifest_semantic_sha256"] = source.manifest_semantic_sha256
+        output["manifest_digest_version"] = source.manifest_digest_version
+        output["manifest_integrity_status"] = source.integrity_status
         print(json.dumps(output, indent=2, sort_keys=True))
+        if summary.source_conflicts > 0:
+            return 2
+        if summary.quarantined > 0 and not args.allow_quarantine:
+            return 1
         return 0
     except (ConfigurationError, RawArtifactVerificationError, CanonicalPipelineError) as exc:
         print(f"Error: {exc}", file=sys.stderr)

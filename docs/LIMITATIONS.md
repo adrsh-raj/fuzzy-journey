@@ -5,8 +5,10 @@
 - **Phase 0 (Repository Foundation):** Completed and merged into `main` via PR #1 (`ed5d0d8`).
 - **Phase 1 (Data-Source and Instrument Foundation):** Completed and merged into `main` via PR #3 (`8fa9ab5fcef06249f7ab8aaec72c9932bc26b34a`).
 - **Phase 2 (Canonical Data Pipeline):** Completed and merged into `main` via PR #4 (`8737a5219521bb009772d85a7bc4a46d78295460`; local SQLite via `CanonicalStore`).
-- **Phase 3 / 3.1 (Technical Feature Engine & Integrity Remediation):** In progress on `feat/phase-3-technical-feature-engine` (Draft PR #5; Issue #6 F1, F2, F3, F4, F11 pending independent review).
-- **Proposed Phase 3.5 (Issue #7) & Phases 4–8:** Not authorized / not started; require separate owner authorization.
+- **Phase 3 / 3.1 (Technical Feature Engine & Integrity Remediation):** Completed and merged into `main` via PR #5 (`d82563ad`); Issue #6 closed.
+- **Audit remediation:** Open Draft PR #8 (`fix/e2e-audit-hardening`), unmerged and pending independent review plus evidence-dependent gates.
+- **Phase 3.5 (Data Truth Gate, Issue #7):** Authorized on `2027-01-02` for implementation, primary-source evidence collection, and bounded private historical backfill (`10` watchlist symbols, `2022-01-01..2027-01-01`). Lives in open Draft PR #8 (`fix/e2e-audit-hardening`, unmerged). Status: **`ENGINEERING_IMPLEMENTATION: PASS`**, **`DATA_TRUTH_GATE: BLOCKED`** pending unresolved external evidence (see [PHASE_3_5_CLOSEOUT.md](PHASE_3_5_CLOSEOUT.md)).
+- **Phases 4–8:** Not authorized / not started; require separate owner authorization.
 
 ## Implemented in Phase 1
 
@@ -34,28 +36,39 @@
 - Added `scripts/normalize_canonical.py` (offline CLI consuming Phase 1 manifests with zero Upstox token requirement, writing relative-path canonical manifests under `<data_dir>/manifests/`).
 - Updated `ARCHITECTURE.md` status/Phase 2 section and `docs/DATA_DICTIONARY.md`.
 
-## Implemented in Phase 3 / 3.1 (Draft PR #5, Pending Review)
+## Implemented in Phase 3 / 3.1 (Merged PR #5) and Audit Remediation (Draft PR #8)
 
 - Added pure-Python, strictly causal, atomic feature engine under `src/fuzzy_journey/features/` (zero new runtime dependencies, zero SQLite coupling) and [docs/FEATURE_ENGINE.md](FEATURE_ENGINE.md):
-  - `config.py` (`FeatureConfig`, defensive tuple copying, controlled code-level versions `1.1`, `config_hash`, `BURN_IN_POLICY_VERSION = "1.0"` with default `250` bars).
+  - `config.py` (`FeatureConfig`, defensive tuple copying, controlled feature schema/engine versions `1.3`, config-hash version `1.1`, burn-in policy version `1.1`, and default `250`-bar readiness floor).
   - `session.py` (`SessionContext`, 5m IST grid alignment, versioned Phase 1/2 schedule & calendar validation, expected-slot completeness reporting including opening/interior/closing gaps, missing sessions, and `session_complete_as_of_utc` in-progress boundaries).
   - `models.py` (immutable `FeatureRecord` with series lineage/digest/burn-in/causal VWAP completeness fields, `SessionCompleteness`, `SessionCompletenessReport`, `IntradayGap`, `FeatureBatchSummary`, `FeatureBatchResult`, `FeatureInputError`, frozen `MappingProxyType` mappings).
   - `indicators/` (`EMAIndicator`, `WilderRSIIndicator`, `WilderATRIndicator`, `SessionVWAPProxyIndicator`, `RollingVolumeIndicator`, `ReturnsIndicator`, `RealizedVolatilityIndicator`, `VolatilityRegimeIndicator`, `nearest_rank_percentile` — each with `.clone()` and non-finite overflow guards).
   - `engine.py` (`FeatureEngine` with compute-then-commit atomic `.step()`, `compute_feature_batch`, `compute_features`).
+- Draft PR #8 adds audit-hardening and data-truth controls: immutable content-addressed artifact publication; retrieval-watermark checks; manifest detached checksums and explicit legacy unsigned-manifest opt-in; source-provenance links separated from canonical market-observation identity; SQLite append-only `canonical_observations`; strict provider/ISIN/tick-size/lot-size input validation; timezone-aware retrieval-date handling; CAS/calendar CLI inputs and meaningful quarantine/conflict exit codes.
+- Draft PR #8 also adds descriptive `overnight_gap_return`, intraday-only ATR and realized-volatility series, a prior-only intraday volatility regime, and a same-time-slot prior-session median/relative-volume baseline with a minimum-history gate. These outputs are not signals.
 - Enforces single `NSE`/`NSE_EQ`/`5m` instrument, strictly chronological unique non-overlapping on-grid bars, IST date/time consistency, `continuous` session only, `available_at_utc == bar_end_utc`, gap flagging without fabrication, quality-flag propagation, and `CORPORATE_ACTION_ADJUSTMENT_UNCONFIRMED` warnings.
 
-## Explicitly Not Implemented (Excluded from Phase 3.1)
+## Audit remediation status (Draft PR #8; not merged)
 
-- Issue #7 proposed Phase 3.5 Data Truth scope: F5 (overlapping re-fetch redesign), F6 (retrieval watermark), F7 (corporate-action adjustments), F8 (overnight/intraday risk split), F9 (time-of-day volume baseline), F10 (calendar/CAS pipeline CLI plumbing), and F12 (manifest integrity redesign).
-- No signal engine or BUY/SELL recommendations.
-- No ML/deep-learning/RL models, prediction, probability estimation, or strategy optimization.
-- No backtesting engine, simulator reordering, paper trading, or human-review interface.
-- No PostgreSQL / TimescaleDB deployment, Kafka, Redis, or cloud infrastructure.
-- No WebSocket live streaming, historical order-book reconstruction, or OAuth login/token refresh.
-- No live order placement, automated trading, F&O, or commodities.
-- No multi-user market-data viewer or public data redistribution service.
+The following audit findings now have an implementation tranche in `fix/e2e-audit-hardening`; they remain pending exact-head CI and independent review:
 
-Packages `signals`, `backtest`, `evaluation`, `human_review`, and `reporting` remain **docstring-only placeholders**.
+- **F5 — overlapping re-fetches:** immutable content-addressed raw artifact paths prevent a new fetch from overwriting earlier raw evidence.
+- **F6 — retrieval watermark:** canonical normalization quarantines bars whose completion exceeds the manifest retrieval timestamp.
+- **F8 — overnight/intraday decomposition:** separate overnight gap return, intraday ATR, and intraday realized-volatility fields are added without replacing the existing total measurements.
+- **F9 — time-of-day volume baseline:** same-slot median and relative volume use prior sessions only, with configurable lookback and minimum history.
+- **F10 — calendar/CAS CLI plumbing:** `normalize_canonical.py` accepts a calendar JSON file and an explicit historical-CAS confirmation declaration.
+- **F12 — manifest integrity:** canonical manifests are accompanied by detached SHA-256 sidecars; the sidecar is an integrity check, not an authenticated digital signature.
+- Additional hardening covers provider payload validation, timezone-aware retrieval handling, immutable canonical provenance links, SQLite finite-value / interval constraints, strict calendar types, and regression tests.
+
+## Still blocked or not implemented
+
+- **F7 — provider corporate-action price adjustment:** Official Upstox V3 HTML docs (`d4011e3af89f...`) remain silent (`0` mentions of adjustments). Live empirical inspection (`2027-01-02`) of `KOTAKBANK` `5:1` split (`2026-01-14`), `RELIANCE` `1:1` bonus (`2024-10-28`), and `HDFCBANK` `1:1` bonus (`2025-08-26`) indicates Upstox V3 candles are **empirically back-adjusted for splits and bonuses** (do **not** double-adjust!), while cash dividends, demergers (`RELIANCE`/Jio Financial `2023-07-20`), mergers (`HDFCBANK`/`HDFC` `2023-07-01`), and retrospective revision timing remain unconfirmed. Upstox `/v2/fundamentals/:isin/corporate-actions` returned `2026`-only events across all 10 watchlist ISINs (not a full 2022–2026 register). `provider_price_basis_status` therefore remains `UNCONFIRMED`.
+- **Real vendor OHLC corruption caught (2024-06-25T09:15:00+05:30):** Three real Upstox V3 opening bars violate OHLC inequalities (`HDFCBANK` `low=837.4 > open=835.6`, `ICICIBANK` `low=1171.0 > open=1170.25`, `BHARTIARTL` `high=1429.85 < open=1434.0`). `UpstoxProvider.parse_historical_response()` now defers OHLC inequality checks to Phase 1/2 quarantine so raw bytes stay archived verbatim and the 3 corrupt bars are quarantined (`LOW_ABOVE_OPEN_CLOSE` / `HIGH_BELOW_OPEN_CLOSE`) without entering `canonical_candles`.
+- **Point-in-time historical universe reconstruction:** Upstox publishes daily BOD snapshots only; no archived historical instrument-master endpoint is documented. `InstrumentLifecycle` models verified listing/delisting/identity-change bounds and blocks `COMPLETE` when unverified, without fabricating dates.
+- **Complete authoritative NSE calendar:** Versioned snapshots exist for `2022–2025` (`nse_eq_calendar_{2022,2023,2024,2025}_v1_partial.json`), `2026` (`v1` + `v2` incorporating primary `NSE/CMTR/77355.zip` / CAS 2.0 FAQ + `CMTR/73362`, `74466.zip`, `76170`, `76963.zip`), and partial `2027` (`CMTR/78111`). **All** snapshots intentionally keep `calendar_complete: false` pending exhaustive annual circular sweeps, direct archival of ad-hoc 2024 circulars (Jan 22 closure, Jan 20/Mar 2/May 18 DR Saturday sessions, Nov 20 MH election closure), and NSE's future `2027-10-29` Muhurat timing circular.
+- **Tick-size unit interpretation:** Upstox's `instruments/` doc omits units (`rupees` vs `paise`) while showing `"tick_size": 5.0`. Across all 10 watchlist stocks (`2026-12` bars), observed minimum price increments (`0.05` for `HDFCBANK`/`KOTAKBANK` with BOD `tick_size=5.0`; `0.1` for the other 8 with `tick_size=10.0`) corroborate paise — **corroborating evidence only**, so `tick_size_unit_status` remains `"unconfirmed"` and `require_verified_tick_size_unit()` stays fail-closed.
+- **Manifest authenticity:** Per [ADR 0002](DECISIONS/0002-manifest-authenticity-and-data-truth-controls.md), detached `.sha256` sidecars detect accidental or one-sided alteration only — they are **not** digital signatures. Same-UID actors with write access can rewrite both manifest and sidecar; unmanaged local HMAC/signing keys are intentionally not added.
+- **No Phase 4+ scope:** No signal engine, BUY/SELL recommendations, ML/deep-learning/RL prediction, backtesting engine, paper trading, human-review workflow, live order placement, or public/multi-user market-data display is included. Later phases remain separate authorization gates.
 
 ## Known Limitations & Unverified Items
 
@@ -68,7 +81,7 @@ Packages `signals`, `backtest`, `evaluation`, `human_review`, and `reporting` re
 - **Timestamp bar-convention:** All session schedules assume 5-minute bar-start timestamps in `Asia/Kolkata` (`09:15–15:25` for non-CAS and post-`2026-12-07` CAS continuous; `09:15–15:10` for pre-`2026-12-07` CAS continuous; `15:15–15:30` legacy CAS; `15:30–15:35` revised CAS).
 - **Descending provider ordering:** When Upstox returns candles newest-first, raw bytes remain untouched verbatim while a sorted copy is validated with `received_order="descending"` and `sorted_for_validation=True` recorded explicitly.
 - **Direct `--instrument-key` fetch latency:** Triggers a fresh BOD instrument master fetch unless a pre-fetched catalog is passed via the Python API.
-- **Reviewable outlier heuristic:** `DEFAULT_OUTLIER_MAX_BAR_RANGE_PCT = 0.20` flags bars with `HIGH_INTRABAR_RANGE_OUTLIER` for review and never discards data; changing the threshold under the same `normalization_version` produces `source_conflict` under the full 28-field replay-equivalence contract rather than silently leaving old flags unchanged.
+- **Reviewable outlier heuristic:** `DEFAULT_OUTLIER_MAX_BAR_RANGE_PCT = 0.20` flags bars with `HIGH_INTRABAR_RANGE_OUTLIER` for review and never discards data; changing the threshold under the same `normalization_version` produces `source_conflict` under the canonical material-field replay-equivalence contract rather than silently leaving old flags unchanged; source-delivery provenance fields are tracked separately.
 - **Quarantine `raw_payload_json` vs. authoritative raw bytes:** `raw_payload_json` stores a deterministic JSON re-serialization of the complete parsed source row (including extra provider fields and parsed JSON types), not guaranteed byte-for-byte identical whitespace/numeric token text to the raw file; retrieve the authoritative bytes from `source_raw_file_path` after verifying `source_raw_sha256` and selecting `source_record_index`.
 - **Single-exchange timezone pinning:** Phase 2 manifests must declare `exchange_timezone == "Asia/Kolkata"`; non-NSE manifest timezones (`UTC`, `Asia/Dubai`, blank, missing, or malformed) are refused before normalization or DB writes.
 - **Python 3.12:** NOT VERIFIED (only Python `3.11` is pinned and tested).

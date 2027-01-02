@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -93,6 +94,8 @@ def _freeze_int_float_mapping(
             raise TypeError(
                 f"{name} value for period {key} must be float | None (got {type(value).__name__})."
             )
+        if value is not None and not math.isfinite(float(value)):
+            raise ValueError(f"{name} value for period {key} must be finite.")
         copied[key] = float(value) if value is not None else None
     return MappingProxyType(copied)
 
@@ -271,6 +274,14 @@ class FeatureRecord:
     ema_alignment: EmaAlignment | None
     atr_normalized_ema_spread: float | None
     volatility_regime: VolatilityRegime | None
+    volatility_regime_intraday: VolatilityRegime | None
+    # Separately versioned total-vs-intraday risk and same-slot volume outputs (F8/F9).
+    overnight_gap_return: float | None
+    intraday_bar_log_return: float | None
+    atr_intraday: float | None
+    realized_volatility_intraday: float | None
+    volume_same_slot_median: float | None
+    relative_volume_same_slot: float | None
 
     # Gap & data-quality propagation
     preceding_intraday_gap: bool = False
@@ -281,8 +292,39 @@ class FeatureRecord:
     ema_by_period: Mapping[int, float | None] = field(default_factory=lambda: MappingProxyType({}))
     pct_returns: Mapping[int, float | None] = field(default_factory=lambda: MappingProxyType({}))
     log_returns: Mapping[int, float | None] = field(default_factory=lambda: MappingProxyType({}))
+    # Explicit resolved price-basis label (Feature Schema v1.4).
+    price_basis: str = "UNCONFIRMED"
+    # Same-slot relative volume provenance & diagnostic (Feature Schema v1.5, F9).
+    same_slot_identity: str | None = None
+    same_slot_sample_count: int = 0
+    same_slot_diagnostic: str | None = None
 
     def __post_init__(self) -> None:
+        for field_name in (
+            "rsi",
+            "atr",
+            "session_vwap_proxy",
+            "volume_sma",
+            "relative_volume",
+            "realized_volatility",
+            "atr_normalized_ema_spread",
+            "overnight_gap_return",
+            "intraday_bar_log_return",
+            "atr_intraday",
+            "realized_volatility_intraday",
+            "volume_same_slot_median",
+            "relative_volume_same_slot",
+        ):
+            value = getattr(self, field_name)
+            if value is not None and (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(float(value))
+            ):
+                raise ValueError(f"{field_name} must be a finite number or None.")
+        for field_name in ("volatility_regime", "volatility_regime_intraday"):
+            if getattr(self, field_name) not in (None, "LOW", "NORMAL", "HIGH"):
+                raise ValueError(f"{field_name} must be LOW, NORMAL, HIGH, or None.")
         if self.available_at_utc != self.bar_end_utc:
             raise ValueError(
                 "available_at_utc must equal bar_end_utc "
@@ -317,6 +359,22 @@ class FeatureRecord:
         _require_sha256_hex(self.config_hash, "config_hash")
         _require_sha256_hex(self.series_input_digest, "series_input_digest")
         _require_sha256_hex(self.source_raw_sha256, "source_raw_sha256")
+        if (
+            isinstance(self.source_record_index, bool)
+            or not isinstance(self.source_record_index, int)
+            or self.source_record_index < 0
+        ):
+            raise ValueError("source_record_index must be a non-negative integer.")
+        required_string_fields = (
+            "provider",
+            "normalization_version",
+            "corporate_action_adjustment_status",
+            "canonical_schema_version",
+        )
+        for field_name in required_string_fields:
+            value = getattr(self, field_name)
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"{field_name} must be a non-empty string.")
         _require_positive_int(self.series_bar_count, "series_bar_count")
         _require_positive_int(self.vwap_session_bar_count, "vwap_session_bar_count")
         if self.vwap_session_bar_count > self.series_bar_count:
@@ -342,6 +400,14 @@ class FeatureRecord:
         _require_non_negative_int(
             self.vwap_session_missing_slots_so_far, "vwap_session_missing_slots_so_far"
         )
+        _require_non_negative_int(self.same_slot_sample_count, "same_slot_sample_count")
+        if self.same_slot_diagnostic not in (
+            None,
+            "OK",
+            "INSUFFICIENT_HISTORY",
+            "ZERO_MEDIAN_BASELINE",
+        ):
+            raise ValueError(f"Invalid same_slot_diagnostic: {self.same_slot_diagnostic!r}.")
         object.__setattr__(
             self,
             "ema_by_period",
@@ -418,9 +484,20 @@ class FeatureRecord:
             "ema_alignment": self.ema_alignment,
             "atr_normalized_ema_spread": self.atr_normalized_ema_spread,
             "volatility_regime": self.volatility_regime,
+            "volatility_regime_intraday": self.volatility_regime_intraday,
+            "overnight_gap_return": self.overnight_gap_return,
+            "intraday_bar_log_return": self.intraday_bar_log_return,
+            "atr_intraday": self.atr_intraday,
+            "realized_volatility_intraday": self.realized_volatility_intraday,
+            "volume_same_slot_median": self.volume_same_slot_median,
+            "relative_volume_same_slot": self.relative_volume_same_slot,
             "preceding_intraday_gap": self.preceding_intraday_gap,
             "input_quality_flags": list(self.input_quality_flags),
             "warnings": list(self.warnings),
+            "price_basis": self.price_basis,
+            "same_slot_identity": self.same_slot_identity,
+            "same_slot_sample_count": self.same_slot_sample_count,
+            "same_slot_diagnostic": self.same_slot_diagnostic,
         }
 
 
@@ -446,6 +523,7 @@ class FeatureBatchSummary:
     session_completeness: SessionCompletenessReport
     config: FeatureConfig
     warnings: tuple[str, ...] = ()
+    price_basis: str | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.config, FeatureConfig):
@@ -529,6 +607,7 @@ class FeatureBatchSummary:
             "session_completeness": self.session_completeness.to_dict(),
             "config": self.config.to_dict(),
             "warnings": list(self.warnings),
+            "price_basis": self.price_basis,
         }
 
 

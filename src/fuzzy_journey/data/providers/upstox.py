@@ -74,6 +74,44 @@ UPSTOX_RATE_LIMITS: dict[str, int] = {
 UPSTOX_ADJUSTMENT_STATUS = "unconfirmed"
 
 DEFAULT_TIMEOUT = httpx.Timeout(connect=5.0, read=20.0, write=10.0, pool=5.0)
+DEFAULT_MAX_HISTORICAL_RESPONSE_BYTES = 32 * 1024 * 1024
+DEFAULT_MAX_INSTRUMENT_RESPONSE_BYTES = 128 * 1024 * 1024
+_MAX_ERROR_RESPONSE_BYTES = 64 * 1024
+_RESPONSE_CHUNK_BYTES = 64 * 1024
+
+
+def _read_response_body(
+    response: httpx.Response,
+    *,
+    max_bytes: int,
+    context: str,
+    truncate: bool = False,
+) -> bytes:
+    """Read a streaming response under a hard decoded-byte limit."""
+    content_length = response.headers.get("Content-Length")
+    if content_length is not None:
+        try:
+            declared_length = int(content_length)
+        except ValueError:
+            declared_length = None
+        if declared_length is not None and declared_length < 0:
+            raise ProviderContractError(f"{context} returned a negative Content-Length.")
+        if declared_length is not None and declared_length > max_bytes and not truncate:
+            raise ProviderContractError(
+                f"{context} response exceeds the configured {max_bytes}-byte limit."
+            )
+    body = bytearray()
+    for chunk in response.iter_bytes(chunk_size=_RESPONSE_CHUNK_BYTES):
+        remaining = max_bytes - len(body)
+        if len(chunk) > remaining:
+            if not truncate:
+                raise ProviderContractError(
+                    f"{context} response exceeds the configured {max_bytes}-byte limit."
+                )
+            body.extend(chunk[:remaining])
+            break
+        body.extend(chunk)
+    return bytes(body)
 
 
 def _add_one_calendar_month(value: date) -> date:
@@ -147,6 +185,13 @@ def _extract_safe_error_summary(response: httpx.Response, secret: SecretValue | 
     return redact_secrets(summary, [secret])
 
 
+def _require_utc_iso_timestamp(value: datetime, *, context: str) -> str:
+    """Require timezone-aware timestamp before UTC normalization (never assume local TZ)."""
+    if value.tzinfo is None or value.utcoffset() is None:
+        raise ProviderContractError(f"{context} clock returned a naive datetime without timezone.")
+    return value.astimezone(UTC).isoformat()
+
+
 def _parse_retry_after(header_value: str | None, *, now_utc: datetime) -> float | None:
     """Parse RFC 9110 ``Retry-After`` as delta-seconds or HTTP-date without capping.
 
@@ -185,7 +230,10 @@ def _require_number(value: object, *, field_name: str, row_index: int) -> float:
         raise ProviderContractError(
             f"Candle row {row_index} field '{field_name}' must be a number."
         )
-    return float(value)
+    number = float(value)
+    if not math.isfinite(number):
+        raise ProviderContractError(f"Candle row {row_index} field '{field_name}' must be finite.")
+    return number
 
 
 def _require_int(value: object, *, field_name: str, row_index: int) -> int:
@@ -202,8 +250,13 @@ def parse_historical_response(raw_body: bytes) -> tuple[tuple[CandleRecord, ...]
     Returns ``(candles, raw_timestamp_strings)``.
     """
     try:
-        payload = json.loads(raw_body.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        payload = json.loads(
+            raw_body.decode("utf-8"),
+            parse_constant=lambda token: (_ for _ in ()).throw(
+                ValueError(f"Invalid JSON constant {token}")
+            ),
+        )
+    except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
         raise ProviderContractError(f"Malformed historical JSON response: {exc}") from exc
 
     if not isinstance(payload, Mapping):
@@ -235,19 +288,39 @@ def parse_historical_response(raw_body: bytes) -> tuple[tuple[CandleRecord, ...]
                 f"Candle row {index} has unparseable ISO timestamp."
             ) from exc
 
+        if parsed_ts.tzinfo is None or parsed_ts.utcoffset() is None:
+            raise ProviderContractError(
+                f"Candle row {index} timestamp must include a timezone offset."
+            )
         open_interest: int | None = None
         if len(row) >= 7 and row[6] is not None:
             open_interest = _require_int(row[6], field_name="open_interest", row_index=index)
+            if open_interest < 0:
+                raise ProviderContractError(
+                    f"Candle row {index} open_interest must be non-negative."
+                )
+
+        open_price = _require_number(row[1], field_name="open", row_index=index)
+        high_price = _require_number(row[2], field_name="high", row_index=index)
+        low_price = _require_number(row[3], field_name="low", row_index=index)
+        close_price = _require_number(row[4], field_name="close", row_index=index)
+        volume_value = _require_int(row[5], field_name="volume", row_index=index)
+        if volume_value < 0:
+            raise ProviderContractError(f"Candle row {index} volume must be non-negative.")
+        # Row-level OHLC inequality violations (e.g., real vendor corruption such as
+        # HDFCBANK 2024-06-25T09:15:00+05:30 low > open) are deferred to Phase 1
+        # validate_candles() and Phase 2 normalizer.py quarantine so raw vendor bytes
+        # remain archived verbatim and valid sibling bars in the month are preserved.
 
         raw_timestamps.append(raw_ts.strip())
         candles.append(
             CandleRecord(
                 timestamp=parsed_ts,
-                open=_require_number(row[1], field_name="open", row_index=index),
-                high=_require_number(row[2], field_name="high", row_index=index),
-                low=_require_number(row[3], field_name="low", row_index=index),
-                close=_require_number(row[4], field_name="close", row_index=index),
-                volume=_require_int(row[5], field_name="volume", row_index=index),
+                open=open_price,
+                high=high_price,
+                low=low_price,
+                close=close_price,
+                volume=volume_value,
                 open_interest=open_interest,
             )
         )
@@ -271,11 +344,19 @@ class UpstoxProvider:
         transport: httpx.BaseTransport | None = None,
         sleep_fn: Callable[[float], None] = time.sleep,
         now_fn: Callable[[], datetime] | None = None,
+        max_historical_response_bytes: int = DEFAULT_MAX_HISTORICAL_RESPONSE_BYTES,
+        max_instrument_response_bytes: int = DEFAULT_MAX_INSTRUMENT_RESPONSE_BYTES,
     ) -> None:
         if max_retries < 0:
             raise ProviderContractError("max_retries must be non-negative.")
         if max_retry_after_seconds < 0:
             raise ProviderContractError("max_retry_after_seconds must be non-negative.")
+        for name, value in (
+            ("max_historical_response_bytes", max_historical_response_bytes),
+            ("max_instrument_response_bytes", max_instrument_response_bytes),
+        ):
+            if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+                raise ProviderContractError(f"{name} must be a positive integer.")
         try:
             validated_base = validate_upstox_base_url(base_url)
             validated_instruments = validate_upstox_instruments_url(instruments_url)
@@ -288,6 +369,8 @@ class UpstoxProvider:
         self._max_retries = max_retries
         self._backoff_base = max(0.0, backoff_base_seconds)
         self._max_retry_after = max_retry_after_seconds
+        self._max_historical_response_bytes = max_historical_response_bytes
+        self._max_instrument_response_bytes = max_instrument_response_bytes
         self._sleep = sleep_fn
         self._now = now_fn if now_fn is not None else (lambda: datetime.now(UTC))
         # follow_redirects=False guarantees Authorization headers never follow redirects.
@@ -339,10 +422,31 @@ class UpstoxProvider:
         *,
         headers: Mapping[str, str],
         context: str,
+        max_response_bytes: int,
     ) -> httpx.Response:
         for attempt in range(self._max_retries + 1):
             try:
-                response = self._client.get(url, headers=headers)
+                with self._client.stream("GET", url, headers=headers) as streamed:
+                    status = streamed.status_code
+                    response_content = _read_response_body(
+                        streamed,
+                        max_bytes=(
+                            max_response_bytes if status == 200 else _MAX_ERROR_RESPONSE_BYTES
+                        ),
+                        context=context,
+                        truncate=status != 200,
+                    )
+                    decoded_headers = streamed.headers.copy()
+                    decoded_headers.pop("content-encoding", None)
+                    decoded_headers.pop("content-length", None)
+                    # iter_bytes() already decodes HTTP Content-Encoding (e.g. gzip),
+                    # so forwarding Content-Encoding causes httpx.Response to decode twice.
+                    response = httpx.Response(
+                        status_code=status,
+                        headers=decoded_headers,
+                        content=response_content,
+                        request=streamed.request,
+                    )
             except httpx.HTTPError as exc:
                 safe_err = redact_secrets(type(exc).__name__, [self._access_token])
                 if attempt >= self._max_retries:
@@ -401,8 +505,11 @@ class UpstoxProvider:
             self._instruments_url,
             headers={"Accept": "application/gzip, application/json"},
             context="Upstox instrument master fetch",
+            max_response_bytes=self._max_instrument_response_bytes,
         )
-        downloaded_at = self._now().astimezone(UTC).isoformat()
+        downloaded_at = _require_utc_iso_timestamp(
+            self._now(), context="Upstox instrument master fetch"
+        )
         raw_body = response.content
         instruments, total_raw = parse_instrument_master(
             raw_body,
@@ -470,8 +577,11 @@ class UpstoxProvider:
             url,
             headers=headers,
             context="Upstox V3 historical candle fetch",
+            max_response_bytes=self._max_historical_response_bytes,
         )
-        retrieved_at = self._now().astimezone(UTC).isoformat()
+        retrieved_at = _require_utc_iso_timestamp(
+            self._now(), context="Upstox V3 historical candle fetch"
+        )
         raw_body = response.content
         candles, raw_timestamps = parse_historical_response(raw_body)
         return HistoricalFetchResult(

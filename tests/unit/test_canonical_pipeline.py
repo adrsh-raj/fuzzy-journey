@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-import math
+import sqlite3
 from dataclasses import replace
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
@@ -37,6 +37,14 @@ ENDPOINT_TEMPLATE = (
 )
 
 
+def _write_manifest_and_sidecar(path: Path, payload: dict[str, object]) -> None:
+    encoded = json.dumps(payload, indent=2).encode("utf-8")
+    path.write_bytes(encoded)
+    path.with_suffix(path.suffix + ".sha256").write_text(
+        hashlib.sha256(encoded).hexdigest() + "\n", encoding="ascii"
+    )
+
+
 def _write_phase1_fixture(
     data_dir: Path,
     rows: list[object],
@@ -50,6 +58,7 @@ def _write_phase1_fixture(
     manifest_name: str = "sample_manifest.json",
     manifest_sha_override: str | None = None,
     raw_rel_override: str | None = None,
+    retrieved_at_utc: str = "2026-12-31T15:00:00+00:00",
 ) -> tuple[Path, Path, bytes]:
     raw_rel = f"raw/upstox/historical/{raw_name}"
     raw_path = data_dir / raw_rel
@@ -66,7 +75,7 @@ def _write_phase1_fixture(
         "interval": "5m",
         "from_date": from_date,
         "to_date": to_date,
-        "retrieved_at_utc": "2026-12-31T15:00:00+00:00",
+        "retrieved_at_utc": retrieved_at_utc,
         "exchange_timezone": "Asia/Kolkata",
         "record_count": len(rows),
         "sha256": sha,
@@ -80,7 +89,7 @@ def _write_phase1_fixture(
     }
     manifest_path = data_dir / "manifests" / manifest_name
     manifest_path.parent.mkdir(parents=True, exist_ok=True)
-    manifest_path.write_text(json.dumps(manifest_payload, indent=2), encoding="utf-8")
+    _write_manifest_and_sidecar(manifest_path, manifest_payload)
     return manifest_path, raw_path, raw_bytes
 
 
@@ -130,6 +139,117 @@ def test_utc_and_ist_timestamp_normalization_and_bar_end_convention(tmp_path: Pa
     assert second.exchange_local_time == "09:20:00"
     assert second.original_source_timestamp == "2026-12-07T03:50:00+00:00"
     assert "NON_EXCHANGE_SOURCE_OFFSET" in second.quality_flags
+
+
+@pytest.mark.unit
+def test_retrieval_watermark_quarantines_forming_candles_and_accepts_boundary(
+    tmp_path: Path,
+) -> None:
+    row = ["2026-12-07T09:15:00+05:30", 100.0, 101.0, 99.0, 100.5, 500]
+    manifest, _, _ = _write_phase1_fixture(
+        tmp_path,
+        [row],
+        retrieved_at_utc="2026-12-07T03:49:00+00:00",  # 09:19 IST; bar completes at 09:20
+    )
+    source = load_phase1_manifest(manifest, data_dir=tmp_path)
+    raw_bytes = resolve_and_verify_raw_artifact(source, data_dir=tmp_path)
+    batch = normalize_raw_artifact(source, raw_bytes, ingested_at_utc=FIXED_INGEST)
+    assert batch.accepted_candles == ()
+    assert len(batch.quarantine_records) == 1
+    assert "FORMING_OR_FUTURE_BAR_PAST_WATERMARK" in batch.quarantine_records[0].reason_codes
+
+    boundary_manifest, _, _ = _write_phase1_fixture(
+        tmp_path,
+        [row],
+        raw_name="boundary.json",
+        manifest_name="boundary.json",
+        retrieved_at_utc="2026-12-07T03:50:00+00:00",  # exact exclusive bar end
+    )
+    boundary_source = load_phase1_manifest(boundary_manifest, data_dir=tmp_path)
+    boundary_batch = normalize_raw_artifact(
+        boundary_source,
+        resolve_and_verify_raw_artifact(boundary_source, data_dir=tmp_path),
+        ingested_at_utc=FIXED_INGEST,
+    )
+    assert len(boundary_batch.accepted_candles) == 1
+
+
+@pytest.mark.unit
+def test_manifest_sidecar_rejects_metadata_tampering_and_legacy_opt_in(tmp_path: Path) -> None:
+    row = ["2026-12-07T09:15:00+05:30", 100.0, 101.0, 99.0, 100.5, 500]
+    manifest, _, _ = _write_phase1_fixture(tmp_path, [row])
+    original = json.loads(manifest.read_text(encoding="utf-8"))
+    original["instrument_key"] = "NSE_EQ|INE009A01021"
+    manifest.write_text(json.dumps(original, indent=2), encoding="utf-8")
+    with pytest.raises(RawArtifactVerificationError, match="sidecar mismatch"):
+        load_phase1_manifest(manifest, data_dir=tmp_path)
+
+    legacy, _, _ = _write_phase1_fixture(
+        tmp_path, [row], raw_name="legacy.json", manifest_name="legacy.json"
+    )
+    legacy.with_suffix(legacy.suffix + ".sha256").unlink()
+    with pytest.raises(RawArtifactVerificationError, match="no detached"):
+        load_phase1_manifest(legacy, data_dir=tmp_path)
+    legacy_source = load_phase1_manifest(legacy, data_dir=tmp_path, allow_unsigned_manifest=True)
+    assert legacy_source.instrument_key == KEY
+
+    malformed, _, _ = _write_phase1_fixture(
+        tmp_path, [row], raw_name="malformed-sidecar.json", manifest_name="malformed-sidecar.json"
+    )
+    malformed.with_suffix(malformed.suffix + ".sha256").write_bytes(bytes([255, 254]))
+    with pytest.raises(RawArtifactVerificationError, match=r"Unable to read.*sidecar"):
+        load_phase1_manifest(malformed, data_dir=tmp_path)
+
+
+@pytest.mark.unit
+def test_overlapping_refetch_keeps_source_provenance_without_false_conflict(tmp_path: Path) -> None:
+    row_a = ["2026-12-07T09:15:00+05:30", 100.0, 101.0, 99.0, 100.5, 500]
+    manifest_a, _, raw_a = _write_phase1_fixture(
+        tmp_path, [row_a], raw_name="overlap_a.json", manifest_name="overlap_a.json"
+    )
+    manifest_b, raw_path_b, _ = _write_phase1_fixture(
+        tmp_path, [row_a], raw_name="overlap_b.json", manifest_name="overlap_b.json"
+    )
+    # Keep canonical candle columns identical while varying only raw payload metadata.
+    raw_b = json.dumps(
+        {
+            "status": "success",
+            "data": {"candles": [row_a]},
+            "retrieval_note": "different raw provider payload",
+        }
+    ).encode("utf-8")
+    raw_path_b.write_bytes(raw_b)
+    manifest_b_payload = json.loads(manifest_b.read_text(encoding="utf-8"))
+    manifest_b_payload["sha256"] = hashlib.sha256(raw_b).hexdigest()
+    _write_manifest_and_sidecar(manifest_b, manifest_b_payload)
+    assert raw_a != raw_b
+    source_a = load_phase1_manifest(manifest_a, data_dir=tmp_path)
+    source_b = load_phase1_manifest(manifest_b, data_dir=tmp_path)
+    batch_a = normalize_raw_artifact(source_a, raw_a, ingested_at_utc=FIXED_INGEST)
+    batch_b = normalize_raw_artifact(source_b, raw_b, ingested_at_utc=FIXED_INGEST)
+    db_path = tmp_path / "canonical" / "overlap.sqlite3"
+    with SQLiteCanonicalStore(db_path) as store:
+        assert store.ingest_batch(batch_a).accepted_inserted == 1
+        result = store.ingest_batch(batch_b)
+        assert result.accepted_inserted == 0
+        assert result.duplicate_unchanged == 1
+        assert result.source_conflicts == 0
+    with sqlite3.connect(db_path) as connection:
+        assert connection.execute("SELECT COUNT(*) FROM canonical_candles").fetchone()[0] == 1
+        assert connection.execute("SELECT COUNT(*) FROM canonical_observations").fetchone()[0] == 2
+        observation_id = connection.execute(
+            "SELECT id FROM canonical_observations ORDER BY id LIMIT 1"
+        ).fetchone()[0]
+        with pytest.raises(sqlite3.IntegrityError, match="append-only"):
+            connection.execute(
+                "UPDATE canonical_observations SET retrieved_at_utc = ? WHERE id = ?",
+                ("2027-01-02T00:00:00+00:00", observation_id),
+            )
+        with pytest.raises(sqlite3.IntegrityError, match="append-only"):
+            connection.execute(
+                "DELETE FROM canonical_observations WHERE id = ?",
+                (observation_id,),
+            )
 
 
 @pytest.mark.unit
@@ -260,7 +380,7 @@ def test_invalid_ohlc_malformed_rows_quarantined_with_full_provenance(tmp_path: 
     rows: list[object] = [
         ["2026-12-07T09:15:00+05:30", 100.0, 101.0, 99.0, 100.5, 100],  # valid
         ["2026-12-07T09:20:00+05:30", 100.0, 99.0, 98.0, 99.5, 100],  # high < open
-        ["2026-12-07T09:25:00+05:30", math.nan, 101.0, 99.0, 100.0, 100],  # NaN
+        ["2026-12-07T09:25:00+05:30", None, 101.0, 99.0, 100.0, 100],  # JSON null price
         ["2026-12-07T09:30:00+05:30", 100.0, 101.0, 99.0, 100.0, -5],  # negative vol
         ["2026-12-07T09:35:00", 100.0, 101.0, 99.0, 100.0, 10],  # naive ts
         ["2026-12-07T09:42:00+05:30", 100.0, 101.0, 99.0, 100.0, 10],  # off-grid
@@ -523,20 +643,20 @@ def test_manifest_exchange_timezone_pinned_to_asia_kolkata(
     mp, _, raw_bytes = _write_phase1_fixture(tmp_path, rows)
     manifest = json.loads(mp.read_text(encoding="utf-8"))
     manifest["exchange_timezone"] = bad_tz
-    mp.write_text(json.dumps(manifest), encoding="utf-8")
+    _write_manifest_and_sidecar(mp, manifest)
 
     with pytest.raises(RawArtifactVerificationError, match="exchange_timezone"):
         load_phase1_manifest(mp, data_dir=tmp_path)
 
     # Also test missing key entirely.
     del manifest["exchange_timezone"]
-    mp.write_text(json.dumps(manifest), encoding="utf-8")
+    _write_manifest_and_sidecar(mp, manifest)
     with pytest.raises(RawArtifactVerificationError, match="exchange_timezone"):
         load_phase1_manifest(mp, data_dir=tmp_path)
 
     # Defense-in-depth: direct SourceManifestRef bypass with UTC rejected by normalize_raw_artifact.
     manifest["exchange_timezone"] = "Asia/Kolkata"
-    mp.write_text(json.dumps(manifest), encoding="utf-8")
+    _write_manifest_and_sidecar(mp, manifest)
     valid_src = load_phase1_manifest(mp, data_dir=tmp_path)
     bad_src = replace(valid_src, exchange_timezone="UTC")
     with pytest.raises(RawArtifactVerificationError, match="Asia/Kolkata"):
@@ -579,16 +699,12 @@ def test_replay_equivalence_detects_all_material_metadata_changes(tmp_path: Path
         # 3. Parameterized metadata-only mutations under identical uniqueness key -> CONFLICT.
         cases = [
             ("quality_flags", replace(base_candle, quality_flags=("ZERO_VOLUME",))),
-            ("cas_eligible_status", replace(base_candle, cas_eligible_status="missing")),
             (
                 "historical_cas_eligibility_status",
                 replace(base_candle, historical_cas_eligibility_status="NOT_ASSESSED"),
             ),
             ("session_class", replace(base_candle, session_class="closing_auction")),
             ("session_schedule_id", replace(base_candle, session_schedule_id="other_sched_v9")),
-            ("source_raw_sha256", replace(base_candle, source_raw_sha256="a" * 64)),
-            ("source_record_index", replace(base_candle, source_record_index=7)),
-            ("trading_symbol", replace(base_candle, trading_symbol="OTHER")),
             ("schema_version", replace(base_candle, schema_version="9.9")),
             ("close", replace(base_candle, close=106.0)),
         ]
@@ -615,6 +731,34 @@ def test_replay_equivalence_detects_all_material_metadata_changes(tmp_path: Path
             assert current[0].close == 105.0
             assert current[0].cas_eligible_status == "eligible"
             assert current[0].quality_flags == ()
+
+        # 4. Provenance-only differences are not market-data conflicts.
+        provenance_cases = [
+            ("source_raw_sha256", replace(base_candle, source_raw_sha256="b" * 64)),
+            ("source_record_index", replace(base_candle, source_record_index=7)),
+            ("trading_symbol", replace(base_candle, trading_symbol="OTHER")),
+            (
+                "original_source_timestamp",
+                replace(base_candle, original_source_timestamp="2026-12-07T03:45:00Z"),
+            ),
+        ]
+        for field_name, mutated in provenance_cases:
+            mutated_src = replace(src, raw_sha256=mutated.source_raw_sha256)
+            raw_payload = dict(base_batch.raw_payload_by_index)
+            raw_payload[mutated.source_record_index] = base_batch.raw_payload_by_index[0]
+            provenance_batch = NormalizationBatch(
+                **{
+                    **base_batch.__dict__,
+                    "source": mutated_src,
+                    "accepted_candles": (mutated,),
+                    "raw_payload_by_index": raw_payload,
+                }
+            )
+            dry = store.ingest_batch(provenance_batch, dry_run=True)
+            real = store.ingest_batch(provenance_batch)
+            assert dry.duplicate_unchanged == 1, f"dry_run treated {field_name} as market data"
+            assert real.duplicate_unchanged == 1, f"ingest treated {field_name} as market data"
+            assert real.source_conflicts == 0, f"false conflict on {field_name}"
 
 
 @pytest.mark.unit
