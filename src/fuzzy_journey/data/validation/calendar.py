@@ -228,6 +228,7 @@ class CalendarDayRule:
     expected_schedule_id: str | None = None
     is_verified: bool = True
     notes: str = ""
+    extra_continuous_windows: tuple[tuple[time, time], ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.trading_date, date) or isinstance(self.trading_date, datetime):
@@ -255,6 +256,29 @@ class CalendarDayRule:
             self.closing_auction_end,
             label="closing_auction",
         )
+        frozen_extra: list[tuple[time, time]] = []
+        for idx, win in enumerate(self.extra_continuous_windows):
+            if (
+                isinstance(win, (str, bytes, bytearray))
+                or not isinstance(win, Sequence)
+                or len(win) != 2
+            ):
+                raise CalendarError(
+                    f"extra_continuous_windows[{idx}] must be a (start, end) time pair."
+                )
+            w_start, w_end = win
+            if not isinstance(w_start, time) or not isinstance(w_end, time):
+                raise CalendarError(
+                    f"extra_continuous_windows[{idx}] bounds must be datetime.time values."
+                )
+            if w_start.tzinfo is not None or w_end.tzinfo is not None:
+                raise CalendarError(
+                    f"extra_continuous_windows[{idx}] times must be naive "
+                    f"{DEFAULT_EXCHANGE_TIMEZONE} local times."
+                )
+            _validate_pair(w_start, w_end, label=f"extra_continuous_windows[{idx}]")
+            frozen_extra.append((w_start, w_end))
+        frozen_extra.sort(key=lambda pair: (pair[0], pair[1]))
         if self.day_type in _CLOSED_DAY_TYPES and any(
             t is not None
             for t in (
@@ -267,11 +291,27 @@ class CalendarDayRule:
                 f"Closed/pending day_type {self.day_type!r} on {self.trading_date.isoformat()} "
                 "cannot declare live continuous or closing-auction session bounds."
             )
+        if self.day_type in _CLOSED_DAY_TYPES and frozen_extra:
+            raise CalendarError(
+                f"Closed/pending day_type {self.day_type!r} on {self.trading_date.isoformat()} "
+                "cannot declare extra_continuous_windows."
+            )
         if self.day_type in _OPEN_DAY_TYPES and self.continuous_start is None:
             raise CalendarError(
                 f"Open day_type {self.day_type!r} on {self.trading_date.isoformat()} "
                 "requires continuous_start and continuous_end bar-start times."
             )
+        if self.continuous_start is not None and self.continuous_end is not None and frozen_extra:
+            all_wins = sorted(
+                [(self.continuous_start, self.continuous_end), *frozen_extra],
+                key=lambda pair: (pair[0], pair[1]),
+            )
+            for (_, prev_end), (next_start, _) in itertools.pairwise(all_wins):
+                if next_start <= prev_end:
+                    raise CalendarError(
+                        f"Overlapping continuous windows on {self.trading_date.isoformat()}."
+                    )
+        object.__setattr__(self, "extra_continuous_windows", tuple(frozen_extra))
         object.__setattr__(self, "source_refs", tuple(self.source_refs))
 
     @property
@@ -307,6 +347,10 @@ class CalendarDayRule:
             "expected_schedule_id": self.expected_schedule_id,
             "is_verified": self.is_verified,
             "notes": self.notes,
+            "extra_continuous_windows": [
+                [w_start.isoformat(), w_end.isoformat()]
+                for w_start, w_end in self.extra_continuous_windows
+            ],
         }
 
 
@@ -798,6 +842,11 @@ class TradingCalendarSnapshot:
                     rule.closing_auction_wall_window if cas_start is not None else None
                 ),
             )
+            primary_slots = _enumerate_slots(trading_date, cont_start, cont_end, tz)
+            extra_slots: list[datetime] = []
+            for w_start, w_end in rule.extra_continuous_windows:
+                extra_slots.extend(_enumerate_slots(trading_date, w_start, w_end, tz))
+            all_cont_slots = tuple(sorted((*primary_slots, *extra_slots)))
             return ResolvedCalendarDay(
                 trading_date=trading_date,
                 day_type=rule.day_type,
@@ -806,7 +855,7 @@ class TradingCalendarSnapshot:
                 reason=rule.reason,
                 schedule=schedule,
                 eligibility_status=elig_status,
-                continuous_slots_ist=_enumerate_slots(trading_date, cont_start, cont_end, tz),
+                continuous_slots_ist=all_cont_slots,
                 closing_auction_slots_ist=_enumerate_slots(trading_date, cas_start, cas_end, tz),
                 source_refs=rule.source_refs,
             )
@@ -1516,6 +1565,26 @@ def load_calendar_snapshot(path: Path) -> TradingCalendarSnapshot:
         is_verified = item.get("is_verified", False)
         if not isinstance(is_verified, bool):
             raise CalendarError(f"day_rules[{idx}].is_verified must be a bool.")
+        raw_extra = item.get("extra_continuous_windows", [])
+        if not isinstance(raw_extra, list):
+            raise CalendarError(f"day_rules[{idx}].extra_continuous_windows must be a JSON array.")
+        extra_windows: list[tuple[time, time]] = []
+        for widx, pair in enumerate(raw_extra):
+            if not isinstance(pair, list) or len(pair) != 2:
+                raise CalendarError(
+                    f"day_rules[{idx}].extra_continuous_windows[{widx}] must be [start, end]."
+                )
+            w_start = _parse_optional_time(
+                pair[0], f"day_rules[{idx}].extra_continuous_windows[{widx}][0]"
+            )
+            w_end = _parse_optional_time(
+                pair[1], f"day_rules[{idx}].extra_continuous_windows[{widx}][1]"
+            )
+            if w_start is None or w_end is None:
+                raise CalendarError(
+                    f"day_rules[{idx}].extra_continuous_windows[{widx}] bounds cannot be null."
+                )
+            extra_windows.append((w_start, w_end))
         rules[day] = CalendarDayRule(
             trading_date=day,
             day_type=str(item.get("day_type", "")),
@@ -1557,6 +1626,7 @@ def load_calendar_snapshot(path: Path) -> TradingCalendarSnapshot:
             ),
             is_verified=is_verified,
             notes=str(item.get("notes", "")),
+            extra_continuous_windows=tuple(extra_windows),
         )
 
     raw_weekend = payload.get("weekend_holidays", [])

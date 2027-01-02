@@ -1,0 +1,11 @@
+[Unit]
+Description=Run Fuzzy Journey NIFTY 50 daily 5m ingestion after NSE close (16:15 IST daily; calendar-aware no-op on closed dates)
+
+[Timer]
+OnCalendar=*-*-* 16:15:00 Asia/Kolkata
+Persistent=true
+RandomizedDelaySec=60
+Unit=fuzzy-journey-nifty50-daily.service
+
+[Install]
+WantedBy=timers.target

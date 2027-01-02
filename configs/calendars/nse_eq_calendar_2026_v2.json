@@ -10,7 +10,7 @@
   "calendar_complete": false,
   "review_status": "partial",
   "supersedes_version": "nse_cm_2026_v1",
-  "change_record": "Supersedes nse_cm_2026_v1 by directly archiving and hashing NSE/CMTR/77355.zip (inner CMTR77355.pdf + Annexure B CAS 2.0 FAQ) plus CMTR/73362, CMTR/74466.zip, CMTR/76170, and CMTR/76963.zip. Marked calendar_complete=false because an exhaustive sweep of all other 2026 NSE CMTR circulars has not been completed.",
+  "change_record": "Supersedes nse_cm_2026_v1 by directly archiving and hashing NSE/CMTR/77355.zip (inner CMTR77355.pdf + Annexure B CAS 2.0 FAQ) plus CMTR/73362, CMTR/74466.zip (structured in sources[] and Aug 3-Dec 6 schedule window source_refs), CMTR/76170, CMTR/76963.zip, and CMTR/77754.pdf (structured in sources[] and Dec 7-Dec 31 CAS 2.0 schedule window source_refs). Marked calendar_complete=false because an exhaustive sweep of all other 2026 NSE CMTR circulars has not been completed.",
   "sources": [
     {
       "source_id": "nse_cmtr_71775",
@@ -70,6 +70,21 @@
       "review_status": "verified"
     },
     {
+      "source_id": "nse_cmtr_74466",
+      "source_url": "https://nsearchives.nseindia.com/content/circulars/CMTR74466.zip",
+      "title": "Introduction of Closing Auction Session (CAS) in the Equity Cash segment - Trading Modalities",
+      "circular_ref": "NSE/CMTR/74466 (Circular Ref. No: 71/2026)",
+      "published_on": "2026-05-29",
+      "retrieved_at_utc": "2027-01-02T15:11:12.950163+00:00",
+      "covered_from": "2026-08-03",
+      "covered_to": "2026-12-06",
+      "exchange_segment": "Capital Market",
+      "timezone": "Asia/Kolkata",
+      "sha256": "11bbe31123cfcb3e8fbd269cc0e2a9f2eed39ca198cb1ff6d41d6bf76b3e4b9d",
+      "review_status": "verified",
+      "notes": "Zip archive containing CMTR74466.pdf (sha256=50778523b491d582a7b367c7c7d64aabaefe0bc43eefba16b89364295c71fdbe, 6 pages), Annexure A.xlsx (da1dad1077b0fe70c14a068a1c4f6a665a80f35af81b6d454ba7271d2969efae), and Annexure B CAS FAQ v1.0 (06648b68cfe39f0ec2348e9124833963a7970dbd7000e6a0347edac34308b45f). Establishes effective 2026-08-03 CAS 20-minute timetable 15:15-15:35 IST (15:15-15:20 transition, 15:20-15:25 limit+market, 15:25-15:30 limit random close, 15:30-15:35 matching, 15:50-16:00 post-close). Archived: docs/evidence/calendars/CMTR74466.zip."
+    },
+    {
       "source_id": "nse_cmtr_76941",
       "source_url": "https://nsearchives.nseindia.com/content/circulars/CMTR76941.pdf",
       "title": "Muhurat Trading session on account of Diwali",
@@ -97,6 +112,21 @@
       "sha256": "a14a7c6e32c7d08fd86aa94a96687a9dce1ee118d136c9d1455af0fd0b47bfb4",
       "review_status": "verified",
       "notes": "Zip archive containing CMTR77355.pdf (sha256=436f67ad210501b2500fee99425bc6c15f88e159bf8591ee88b956c50906a5df), Annexure A_Data Dissemination.xlsx, and Annexure B CAS 2.0 FAQ (sha256=b0f9ac15a0c1f0f0f7550e90203d140f276bfd63ee383f4406bb3dd608329aad). Effective 2026-12-07: CAS 15:30-15:40 IST (matching 15:40-15:45 IST, post-close 15:50-16:00 IST)."
+    },
+    {
+      "source_id": "nse_cmtr_77754",
+      "source_url": "https://nsearchives.nseindia.com/content/circulars/CMTR77754.pdf",
+      "title": "Mock trading on Saturday, December 05, 2026 - Go Live of Trading modalities of Closing Auction Session (CAS) in the Equity Cash segment - New version of NEAT+ 7.9.2",
+      "circular_ref": "NSE/CMTR/77754 (Circular Ref. No: 165/2026)",
+      "published_on": "2026-12-03",
+      "retrieved_at_utc": "2027-01-02T15:12:03.756335+00:00",
+      "covered_from": "2026-12-07",
+      "covered_to": "2026-12-31",
+      "exchange_segment": "Capital Market",
+      "timezone": "Asia/Kolkata",
+      "sha256": "16b68026f1561bcbab2fe69beb0a73a7f1150c3a1bdc6c438a75e75308b7a440",
+      "review_status": "verified",
+      "notes": "Operational go-live confirmation that CAS 2.0 changes from NSE/CMTR/77355 (2026-11-06) and NSE/CMTR/76963 (2026-10-16) take effect LIVE from 2026-12-07 (Normal close 15:30, transition 15:30-15:31, CAS 15:31-15:40, post-close 15:50-16:00 IST). Archived: docs/evidence/calendars/CMTR77754.pdf."
     }
   ],
   "schedule_windows": [
@@ -116,8 +146,8 @@
       "version": "2.0",
       "effective_from": "2026-08-03",
       "effective_to": "2026-12-06",
-      "source_refs": ["nse_cmtr_73362"],
-      "notes": "Initial CAS schedule (requires per-date CAS eligibility confirmation).",
+      "source_refs": ["nse_cmtr_73362", "nse_cmtr_74466"],
+      "notes": "Initial CAS schedule (CMTR/74466 20-min timetable 15:15-15:35 IST; requires per-date CAS eligibility confirmation).",
       "continuous_start": "09:15:00",
       "continuous_end": "15:25:00",
       "cas_continuous_start": "09:15:00",
@@ -132,8 +162,8 @@
       "version": "2.0",
       "effective_from": "2026-12-07",
       "effective_to": "2026-12-31",
-      "source_refs": ["nse_cmtr_77355"],
-      "notes": "Revised CAS 2.0 schedule verified directly against NSE/CMTR/77355.zip. Note order matching runs 15:40-15:45 IST.",
+      "source_refs": ["nse_cmtr_77355", "nse_cmtr_77754"],
+      "notes": "Revised CAS 2.0 schedule verified directly against NSE/CMTR/77355.zip and go-live confirmation NSE/CMTR/77754.pdf. Note order matching runs 15:40-15:45 IST.",
       "continuous_start": "09:15:00",
       "continuous_end": "15:25:00",
       "cas_continuous_start": "09:15:00",

@@ -1,0 +1,19 @@
+[Unit]
+Description=Fuzzy Journey NIFTY 50 daily 5-minute market-data ingestion
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=1800
+StartLimitBurst=2
+
+[Service]
+Type=oneshot
+WorkingDirectory=@REPO_ROOT@
+EnvironmentFile=@ENV_FILE@
+ExecStart=@UV_BIN@ run --no-sync python scripts/daily_ingest.py --universe nifty50 --interval 5m --env-file @ENV_FILE@ --data-dir @DATA_DIR@ --canonical-db @DATA_DIR@/canonical/nifty50_canonical_v2.sqlite3
+Restart=on-failure
+RestartSec=300
+TimeoutStartSec=900
+NoNewPrivileges=true
+PrivateTmp=true
+StandardOutput=journal
+StandardError=journal

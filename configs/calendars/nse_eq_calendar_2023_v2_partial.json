@@ -1,0 +1,120 @@
+{
+  "schema_version": "1.0",
+  "exchange": "NSE",
+  "segment": "Capital Market",
+  "calendar_version": "nse_cm_2023_v2_partial",
+  "snapshot_id": "nse_eq_calendar_2023_v2_partial_2027-01-02",
+  "coverage_start": "2023-01-01",
+  "coverage_end": "2023-12-31",
+  "timezone": "Asia/Kolkata",
+  "calendar_complete": false,
+  "review_status": "partial",
+  "supersedes_version": "nse_cm_2023_v1_partial",
+  "change_record": "Supersedes nse_cm_2023_v1_partial per NSE/CMTR/57285 (2023-06-27), shifting the Bakri Id trading holiday from 2023-06-28 (now regular trading day) to 2023-06-29 (holiday). Remains calendar_complete=false because an exhaustive sweep of all other 2023 NSE CMTR/MSD circulars has not been completed.",
+  "sources": [
+    {
+      "source_id": "nse_cmtr_54757",
+      "source_url": "https://nsearchives.nseindia.com/content/circulars/CMTR54757.pdf",
+      "title": "Trading holidays for the calendar year 2023",
+      "circular_ref": "NSE/CMTR/54757 (Circular Ref. No: 150/2022)",
+      "published_on": "2022-12-08",
+      "retrieved_at_utc": "2027-01-02T06:06:14+00:00",
+      "covered_from": "2023-01-01",
+      "covered_to": "2023-12-31",
+      "exchange_segment": "Capital Market",
+      "timezone": "Asia/Kolkata",
+      "sha256": "035ea9a4178e322549b87c6d72f7fc74c7cec06e2d6074c01ac2a7e6a5a7b621",
+      "review_status": "verified",
+      "notes": "15 weekday holidays + 4 weekend festivals (incl. Diwali-Laxmi Pujan Sunday)."
+    },
+    {
+      "source_id": "nse_cmtr_57285",
+      "source_url": "https://nsearchives.nseindia.com/content/circulars/CMTR57285.zip",
+      "title": "Change in Trading Holiday (Bakri Id shifted from June 28 to June 29, 2023)",
+      "circular_ref": "NSE/CMTR/57285 (Circular Ref. No: 76/2023)",
+      "published_on": "2023-06-27",
+      "retrieved_at_utc": "2027-01-02T12:00:00+00:00",
+      "covered_from": "2023-06-28",
+      "covered_to": "2023-06-29",
+      "exchange_segment": "Capital Market",
+      "timezone": "Asia/Kolkata",
+      "sha256": "3fb71dc522449ca306e0e947f56cfba9e41016a54042689659bc85d35f38615d",
+      "review_status": "verified",
+      "notes": "Zip archive containing CMTR57285.pdf (sha256=f8294598d95fb8b070d59272a06621f8ac2a16755767b59ef95a5dc82f48dec3) and Maharashtra Gazette Notification (sha256=817a7bef5ebcf228c3ffe746fceb9860694e667117a30980f426f59158650db1). Modifies NSE/CMTR/54757: 2023-06-28 is a regular trading day; 2023-06-29 is closed for Bakri Id (Id-Ul-Zuha)."
+    },
+    {
+      "source_id": "nse_cmtr_59124",
+      "source_url": "https://nsearchives.nseindia.com/content/circulars/CMTR59124.pdf",
+      "title": "Muhurat Trading session on account of Diwali",
+      "circular_ref": "NSE/CMTR/59124 (Circular Ref. No: 139/2023)",
+      "published_on": "2023-10-27",
+      "retrieved_at_utc": "2027-01-02T06:07:23+00:00",
+      "covered_from": "2023-11-12",
+      "covered_to": "2023-11-12",
+      "exchange_segment": "Capital Market",
+      "timezone": "Asia/Kolkata",
+      "sha256": "09f80430f3ec95aeaeeb98938124273892abccc38a7aaa440b38a6426b428c21",
+      "review_status": "verified",
+      "notes": "Sunday Muhurat: Pre-open 18:00-18:08 IST, Normal Market 18:15-19:15 IST (bar-starts 18:15-19:10)."
+    }
+  ],
+  "schedule_windows": [
+    {
+      "schedule_id": "nse_eq_pre_cas_v2",
+      "version": "2.0",
+      "effective_from": "2023-01-01",
+      "effective_to": "2023-12-31",
+      "source_refs": ["nse_cmtr_54757"],
+      "notes": "Pre-CAS regular trading 09:15-15:30 IST (bar-starts 09:15-15:25); unverified until full-year circular sweep.",
+      "continuous_start": "09:15:00",
+      "continuous_end": "15:25:00",
+      "is_verified": false
+    }
+  ],
+  "day_rules": [
+    {"trading_date": "2023-01-26", "day_type": "exchange_holiday", "reason": "Republic Day", "source_refs": ["nse_cmtr_54757"], "is_verified": true},
+    {"trading_date": "2023-03-07", "day_type": "exchange_holiday", "reason": "Holi", "source_refs": ["nse_cmtr_54757"], "is_verified": true},
+    {"trading_date": "2023-03-30", "day_type": "exchange_holiday", "reason": "Ram Navami", "source_refs": ["nse_cmtr_54757"], "is_verified": true},
+    {"trading_date": "2023-04-04", "day_type": "exchange_holiday", "reason": "Mahavir Jayanti", "source_refs": ["nse_cmtr_54757"], "is_verified": true},
+    {"trading_date": "2023-04-07", "day_type": "exchange_holiday", "reason": "Good Friday", "source_refs": ["nse_cmtr_54757"], "is_verified": true},
+    {"trading_date": "2023-04-14", "day_type": "exchange_holiday", "reason": "Dr. Baba Saheb Ambedkar Jayanti", "source_refs": ["nse_cmtr_54757"], "is_verified": true},
+    {"trading_date": "2023-05-01", "day_type": "exchange_holiday", "reason": "Maharashtra Day", "source_refs": ["nse_cmtr_54757"], "is_verified": true},
+    {
+      "trading_date": "2023-06-28",
+      "day_type": "regular_trading_day",
+      "reason": "Regular trading day after Bakri Id holiday shifted to 2023-06-29 per NSE/CMTR/57285",
+      "source_refs": ["nse_cmtr_57285"],
+      "continuous_start": "09:15:00",
+      "continuous_end": "15:25:00",
+      "expected_schedule_id": "nse_eq_pre_cas_v2",
+      "is_verified": true
+    },
+    {"trading_date": "2023-06-29", "day_type": "exchange_holiday", "reason": "Bakri Id (Id-Ul-Zuha) - shifted from 2023-06-28 per NSE/CMTR/57285", "source_refs": ["nse_cmtr_57285"], "is_verified": true},
+    {"trading_date": "2023-08-15", "day_type": "exchange_holiday", "reason": "Independence Day", "source_refs": ["nse_cmtr_54757"], "is_verified": true},
+    {"trading_date": "2023-09-19", "day_type": "exchange_holiday", "reason": "Ganesh Chaturthi", "source_refs": ["nse_cmtr_54757"], "is_verified": true},
+    {"trading_date": "2023-10-02", "day_type": "exchange_holiday", "reason": "Mahatma Gandhi Jayanti", "source_refs": ["nse_cmtr_54757"], "is_verified": true},
+    {"trading_date": "2023-10-24", "day_type": "exchange_holiday", "reason": "Dussehra", "source_refs": ["nse_cmtr_54757"], "is_verified": true},
+    {
+      "trading_date": "2023-11-12",
+      "day_type": "muhurat_session",
+      "reason": "Diwali-Laxmi Pujan Muhurat Trading Session (Sunday)",
+      "source_refs": ["nse_cmtr_54757", "nse_cmtr_59124"],
+      "pre_open_start": "18:00:00",
+      "pre_open_end": "18:08:00",
+      "continuous_start": "18:15:00",
+      "continuous_end": "19:10:00",
+      "expected_schedule_id": "nse_cm_2023_muhurat_v1",
+      "is_verified": true
+    },
+    {"trading_date": "2023-11-14", "day_type": "exchange_holiday", "reason": "Diwali-Balipratipada", "source_refs": ["nse_cmtr_54757"], "is_verified": true},
+    {"trading_date": "2023-11-27", "day_type": "exchange_holiday", "reason": "Gurunanak Jayanti", "source_refs": ["nse_cmtr_54757"], "is_verified": true},
+    {"trading_date": "2023-12-25", "day_type": "exchange_holiday", "reason": "Christmas", "source_refs": ["nse_cmtr_54757"], "is_verified": true}
+  ],
+  "weekend_holidays": [
+    {"date": "2023-02-18", "description": "Mahashivratri"},
+    {"date": "2023-04-22", "description": "Id-Ul-Fitr (Ramzan ID)"},
+    {"date": "2023-07-29", "description": "Moharram"},
+    {"date": "2023-11-12", "description": "Diwali-Laxmi Pujan (Muhurat Trading per NSE/CMTR/59124)"}
+  ],
+  "pending_dates": []
+}

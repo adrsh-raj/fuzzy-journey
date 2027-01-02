@@ -352,3 +352,78 @@ def is_ambiguous_cas_window_time(bar_time: time, schedule: SessionSchedule) -> b
         and schedule.ambiguous_window_end is not None
         and schedule.ambiguous_window_start <= bar_time <= schedule.ambiguous_window_end
     )
+
+
+NIFTY50_INDEX_SESSION_SCHEDULE_VERSION = "1.0"
+NIFTY50_INDEX_PRE_CAS_SCHEDULE_ID = "nse_index_nifty50_pre_cas_v1"
+NIFTY50_INDEX_CAS_LEGACY_SCHEDULE_ID = "nse_index_nifty50_cas_legacy_v1"
+NIFTY50_INDEX_CAS_REVISED_SCHEDULE_ID = "nse_index_nifty50_cas_revised_v1"
+
+
+def resolve_index_session_schedule(
+    trading_date: date,
+    *,
+    special_session_bounds: tuple[time, time] | None = None,
+) -> SessionSchedule:
+    """Resolve the explicit session schedule for ``NSE_INDEX|Nifty 50``.
+
+    Index series do not have stock-level CAS eligibility flags, tick sizes, or
+    closing-auction volume semantics. Observed Upstox V3 bars on ``2027-01-01``
+    (post-``2026-12-07`` CAS 2.0) span ``09:15..15:35 IST`` (77 bars), matching
+    the extended cash-market window through ``15:40 IST``; pre-CAS dates span
+    ``09:15..15:25 IST`` (75 bars).
+    """
+    if special_session_bounds is not None:
+        start, end = special_session_bounds
+        return SessionSchedule(
+            schedule_id="nse_index_nifty50_special_override_v1",
+            version=NIFTY50_INDEX_SESSION_SCHEDULE_VERSION,
+            effective_from=trading_date,
+            effective_to=trading_date,
+            source="Calendar special session override for NSE_INDEX|Nifty 50",
+            cas_applicability="special_override",
+            continuous_start=start,
+            continuous_end=end,
+        )
+    if trading_date < CAS_INITIAL_EFFECTIVE_DATE:
+        return SessionSchedule(
+            schedule_id=NIFTY50_INDEX_PRE_CAS_SCHEDULE_ID,
+            version=NIFTY50_INDEX_SESSION_SCHEDULE_VERSION,
+            effective_from=None,
+            effective_to=date(2026, 8, 2),
+            source="NSE regular Capital Market hours for Nifty 50 index (09:15-15:30 IST)",
+            cas_applicability="pre_cas",
+            continuous_start=time(9, 15),
+            continuous_end=time(15, 25),
+        )
+    if trading_date < CAS_REVISED_EFFECTIVE_DATE:
+        return SessionSchedule(
+            schedule_id=NIFTY50_INDEX_CAS_LEGACY_SCHEDULE_ID,
+            version=NIFTY50_INDEX_SESSION_SCHEDULE_VERSION,
+            effective_from=CAS_INITIAL_EFFECTIVE_DATE,
+            effective_to=date(2026, 12, 6),
+            source=(
+                "Nifty 50 index hours during CAS 1.0 window (2026-08-03..2026-12-06); "
+                "core 09:15-15:25 IST continuous, extended 15:30 bar-start observed "
+                "where applicable"
+            ),
+            cas_applicability="unconfirmed",
+            continuous_start=time(9, 15),
+            continuous_end=time(15, 25),
+            ambiguous_window_start=time(15, 30),
+            ambiguous_window_end=time(15, 30),
+            ambiguous_wall_window="15:30-15:35 IST",
+        )
+    return SessionSchedule(
+        schedule_id=NIFTY50_INDEX_CAS_REVISED_SCHEDULE_ID,
+        version=NIFTY50_INDEX_SESSION_SCHEDULE_VERSION,
+        effective_from=CAS_REVISED_EFFECTIVE_DATE,
+        effective_to=None,
+        source=(
+            "Nifty 50 index hours under NSE/CMTR/77355 CAS 2.0 (verified on 2027-01-01 "
+            "Upstox V3 response: 77 5m bars 09:15..15:35 IST; volume/OI not applicable)"
+        ),
+        cas_applicability="unconfirmed",
+        continuous_start=time(9, 15),
+        continuous_end=time(15, 35),
+    )
