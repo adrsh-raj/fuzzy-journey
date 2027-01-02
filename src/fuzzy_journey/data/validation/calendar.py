@@ -486,6 +486,21 @@ class TradingCalendarSnapshot:
                         f"(source {src.source_id!r} has sha256={src.sha256!r}, "
                         f"review_status={src.review_status!r})."
                     )
+            if self.pending_dates:
+                pending_list = ", ".join(sorted(d.isoformat() for d in self.pending_dates))
+                raise CalendarError(
+                    f"calendar_complete=True is forbidden while pending_dates exist: {pending_list}."
+                )
+            for day, rule in copied_rules.items():
+                if rule.day_type == CalendarDayType.PENDING_SESSION.value:
+                    raise CalendarError(
+                        f"calendar_complete=True is forbidden with pending_session on {day.isoformat()}."
+                    )
+                if not rule.is_verified:
+                    raise CalendarError(
+                        f"calendar_complete=True is forbidden with unverified rule on {day.isoformat()}."
+                    )
+
             # A complete calendar needs evidence covering every claimed date, not
             # merely one verified source somewhere inside the interval.
             coverage_intervals = sorted(
