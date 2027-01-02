@@ -94,34 +94,77 @@
       "version": "2.0",
       "effective_from": "2026-01-01",
       "effective_to": "2026-08-02",
-      "source_refs": ["upstox_cas_notice_2026"],
-      "notes": "Pre-CAS regular trading 09:15-15:30 IST (bar-starts 09:15-15:25)."
+      "source_refs": [
+        "upstox_cas_notice_2026"
+      ],
+      "notes": "Pre-CAS regular trading 09:15-15:30 IST (bar-starts 09:15-15:25).",
+      "continuous_start": "09:15:00",
+      "continuous_end": "15:25:00",
+      "is_verified": false
     },
     {
       "schedule_id": "nse_eq_cas_2026_08_03_to_2026_12_06_v2",
       "version": "2.0",
       "effective_from": "2026-08-03",
       "effective_to": "2026-12-06",
-      "source_refs": ["upstox_cas_notice_2026"],
-      "notes": "Legacy CAS schedule (requires per-date CAS eligibility confirmation)."
+      "source_refs": [
+        "upstox_cas_notice_2026"
+      ],
+      "notes": "Legacy CAS schedule (requires per-date CAS eligibility confirmation).",
+      "continuous_start": "09:15:00",
+      "continuous_end": "15:25:00",
+      "cas_continuous_start": "09:15:00",
+      "cas_continuous_end": "15:10:00",
+      "closing_auction_start": "15:15:00",
+      "closing_auction_end": "15:30:00",
+      "closing_auction_wall_window": "15:15-15:35 IST",
+      "is_verified": false
     },
     {
       "schedule_id": "nse_eq_cas_from_2026_12_07_v2",
       "version": "2.0",
       "effective_from": "2026-12-07",
       "effective_to": "2026-12-31",
-      "source_refs": ["upstox_cas_notice_2026"],
-      "notes": "Revised CAS schedule (NSE/CMTR/77355 primary archive URL pending direct PDF verification)."
+      "source_refs": [
+        "upstox_cas_notice_2026"
+      ],
+      "notes": "Revised CAS schedule (NSE/CMTR/77355 primary archive URL pending direct PDF verification).",
+      "continuous_start": "09:15:00",
+      "continuous_end": "15:25:00",
+      "cas_continuous_start": "09:15:00",
+      "cas_continuous_end": "15:25:00",
+      "closing_auction_start": "15:30:00",
+      "closing_auction_end": "15:35:00",
+      "closing_auction_wall_window": "15:30-15:40 IST",
+      "is_verified": false
     }
   ],
   "day_rules": [
-    {"trading_date": "2026-01-15", "day_type": "exceptional_closure", "reason": "Municipal Corporation Election in Maharashtra", "source_refs": ["nse_cmtr_72260"], "is_verified": true},
-    {"trading_date": "2026-01-26", "day_type": "exchange_holiday", "reason": "Republic Day", "source_refs": ["nse_cmtr_71775"], "is_verified": true},
+    {
+      "trading_date": "2026-01-15",
+      "day_type": "exceptional_closure",
+      "reason": "Municipal Corporation Election in Maharashtra",
+      "source_refs": [
+        "nse_cmtr_72260"
+      ],
+      "is_verified": true
+    },
+    {
+      "trading_date": "2026-01-26",
+      "day_type": "exchange_holiday",
+      "reason": "Republic Day",
+      "source_refs": [
+        "nse_cmtr_71775"
+      ],
+      "is_verified": true
+    },
     {
       "trading_date": "2026-02-01",
       "day_type": "special_session",
       "reason": "Presentation of Union Budget (Sunday special live trading session)",
-      "source_refs": ["nse_cmtr_72349"],
+      "source_refs": [
+        "nse_cmtr_72349"
+      ],
       "pre_open_start": "09:00:00",
       "pre_open_end": "09:08:00",
       "continuous_start": "09:15:00",
@@ -130,22 +173,113 @@
       "is_verified": true,
       "notes": "T0 session not scheduled due to settlement holiday; standard market timings."
     },
-    {"trading_date": "2026-03-03", "day_type": "exchange_holiday", "reason": "Holi", "source_refs": ["nse_cmtr_71775"], "is_verified": true},
-    {"trading_date": "2026-03-26", "day_type": "exchange_holiday", "reason": "Shri Ram Navami", "source_refs": ["nse_cmtr_71775"], "is_verified": true},
-    {"trading_date": "2026-03-31", "day_type": "exchange_holiday", "reason": "Shri Mahavir Jayanti", "source_refs": ["nse_cmtr_71775"], "is_verified": true},
-    {"trading_date": "2026-04-03", "day_type": "exchange_holiday", "reason": "Good Friday", "source_refs": ["nse_cmtr_71775"], "is_verified": true},
-    {"trading_date": "2026-04-14", "day_type": "exchange_holiday", "reason": "Dr. Baba Saheb Ambedkar Jayanti", "source_refs": ["nse_cmtr_71775"], "is_verified": true},
-    {"trading_date": "2026-05-01", "day_type": "exchange_holiday", "reason": "Maharashtra Day", "source_refs": ["nse_cmtr_71775"], "is_verified": true},
-    {"trading_date": "2026-05-28", "day_type": "exchange_holiday", "reason": "Bakri Id", "source_refs": ["nse_cmtr_71775"], "is_verified": true},
-    {"trading_date": "2026-06-26", "day_type": "exchange_holiday", "reason": "Muharram", "source_refs": ["nse_cmtr_71775"], "is_verified": true},
-    {"trading_date": "2026-09-14", "day_type": "exchange_holiday", "reason": "Ganesh Chaturthi", "source_refs": ["nse_cmtr_71775"], "is_verified": true},
-    {"trading_date": "2026-10-02", "day_type": "exchange_holiday", "reason": "Mahatma Gandhi Jayanti", "source_refs": ["nse_cmtr_71775"], "is_verified": true},
-    {"trading_date": "2026-10-20", "day_type": "exchange_holiday", "reason": "Dussehra", "source_refs": ["nse_cmtr_71775"], "is_verified": true},
+    {
+      "trading_date": "2026-03-03",
+      "day_type": "exchange_holiday",
+      "reason": "Holi",
+      "source_refs": [
+        "nse_cmtr_71775"
+      ],
+      "is_verified": true
+    },
+    {
+      "trading_date": "2026-03-26",
+      "day_type": "exchange_holiday",
+      "reason": "Shri Ram Navami",
+      "source_refs": [
+        "nse_cmtr_71775"
+      ],
+      "is_verified": true
+    },
+    {
+      "trading_date": "2026-03-31",
+      "day_type": "exchange_holiday",
+      "reason": "Shri Mahavir Jayanti",
+      "source_refs": [
+        "nse_cmtr_71775"
+      ],
+      "is_verified": true
+    },
+    {
+      "trading_date": "2026-04-03",
+      "day_type": "exchange_holiday",
+      "reason": "Good Friday",
+      "source_refs": [
+        "nse_cmtr_71775"
+      ],
+      "is_verified": true
+    },
+    {
+      "trading_date": "2026-04-14",
+      "day_type": "exchange_holiday",
+      "reason": "Dr. Baba Saheb Ambedkar Jayanti",
+      "source_refs": [
+        "nse_cmtr_71775"
+      ],
+      "is_verified": true
+    },
+    {
+      "trading_date": "2026-05-01",
+      "day_type": "exchange_holiday",
+      "reason": "Maharashtra Day",
+      "source_refs": [
+        "nse_cmtr_71775"
+      ],
+      "is_verified": true
+    },
+    {
+      "trading_date": "2026-05-28",
+      "day_type": "exchange_holiday",
+      "reason": "Bakri Id",
+      "source_refs": [
+        "nse_cmtr_71775"
+      ],
+      "is_verified": true
+    },
+    {
+      "trading_date": "2026-06-26",
+      "day_type": "exchange_holiday",
+      "reason": "Muharram",
+      "source_refs": [
+        "nse_cmtr_71775"
+      ],
+      "is_verified": true
+    },
+    {
+      "trading_date": "2026-09-14",
+      "day_type": "exchange_holiday",
+      "reason": "Ganesh Chaturthi",
+      "source_refs": [
+        "nse_cmtr_71775"
+      ],
+      "is_verified": true
+    },
+    {
+      "trading_date": "2026-10-02",
+      "day_type": "exchange_holiday",
+      "reason": "Mahatma Gandhi Jayanti",
+      "source_refs": [
+        "nse_cmtr_71775"
+      ],
+      "is_verified": true
+    },
+    {
+      "trading_date": "2026-10-20",
+      "day_type": "exchange_holiday",
+      "reason": "Dussehra",
+      "source_refs": [
+        "nse_cmtr_71775"
+      ],
+      "is_verified": true
+    },
     {
       "trading_date": "2026-11-08",
       "day_type": "muhurat_session",
       "reason": "Diwali Laxmi Pujan Muhurat Trading Session (Sunday)",
-      "source_refs": ["nse_cmtr_71775", "nse_cmtr_76941"],
+      "source_refs": [
+        "nse_cmtr_71775",
+        "nse_cmtr_76941"
+      ],
       "pre_open_start": "14:05:00",
       "pre_open_end": "14:15:00",
       "continuous_start": "14:20:00",
@@ -159,15 +293,51 @@
       "is_verified": true,
       "notes": "Pre-open buffer 14:17-14:20 IST. CAS CTS closed 15:15 IST (bar-starts 14:20-15:10), transition 15:15-15:20, order entry 15:20-15:30, match 15:30-15:35. Non-CAS closed 15:30 IST (bar-starts 14:20-15:25)."
     },
-    {"trading_date": "2026-11-10", "day_type": "exchange_holiday", "reason": "Diwali-Balipratipada", "source_refs": ["nse_cmtr_71775"], "is_verified": true},
-    {"trading_date": "2026-11-24", "day_type": "exchange_holiday", "reason": "Prakash Gurpurb Sri Guru Nanak Dev", "source_refs": ["nse_cmtr_71775"], "is_verified": true},
-    {"trading_date": "2026-12-25", "day_type": "exchange_holiday", "reason": "Christmas", "source_refs": ["nse_cmtr_71775"], "is_verified": true}
+    {
+      "trading_date": "2026-11-10",
+      "day_type": "exchange_holiday",
+      "reason": "Diwali-Balipratipada",
+      "source_refs": [
+        "nse_cmtr_71775"
+      ],
+      "is_verified": true
+    },
+    {
+      "trading_date": "2026-11-24",
+      "day_type": "exchange_holiday",
+      "reason": "Prakash Gurpurb Sri Guru Nanak Dev",
+      "source_refs": [
+        "nse_cmtr_71775"
+      ],
+      "is_verified": true
+    },
+    {
+      "trading_date": "2026-12-25",
+      "day_type": "exchange_holiday",
+      "reason": "Christmas",
+      "source_refs": [
+        "nse_cmtr_71775"
+      ],
+      "is_verified": true
+    }
   ],
   "weekend_holidays": [
-    {"date": "2026-02-15", "description": "Mahashivratri"},
-    {"date": "2026-03-21", "description": "Id-Ul-Fitr (Ramadan Eid)"},
-    {"date": "2026-08-15", "description": "Independence Day"},
-    {"date": "2026-11-08", "description": "Diwali Laxmi Pujan (Muhurat Trading per NSE/CMTR/76941)"}
+    {
+      "date": "2026-02-15",
+      "description": "Mahashivratri"
+    },
+    {
+      "date": "2026-03-21",
+      "description": "Id-Ul-Fitr (Ramadan Eid)"
+    },
+    {
+      "date": "2026-08-15",
+      "description": "Independence Day"
+    },
+    {
+      "date": "2026-11-08",
+      "description": "Diwali Laxmi Pujan (Muhurat Trading per NSE/CMTR/76941)"
+    }
   ],
   "pending_dates": []
 }
