@@ -14,6 +14,7 @@ from fuzzy_journey.data.validation import (
     CalendarDayType,
     CalendarError,
     CalendarSourceRef,
+    ScheduleWindowRef,
     TradingCalendarSnapshot,
     load_calendar_snapshot,
     load_exchange_calendar_json,
@@ -280,3 +281,94 @@ def test_shortened_session_weekend_rule_coverage_bounds_and_version_change() -> 
     assert v1.resolve_day(date(2026, 7, 6)).is_trading_day is True
     assert v2.resolve_day(date(2026, 7, 6)).is_trading_day is False
     assert json.dumps(v1.to_dict(), sort_keys=True) == json.dumps(v1.to_dict(), sort_keys=True)
+
+
+@pytest.mark.unit
+def test_complete_calendar_requires_source_coverage_for_claimed_range() -> None:
+    with pytest.raises(CalendarError, match="source coverage"):
+        TradingCalendarSnapshot(
+            exchange="NSE",
+            segment="NSE_EQ",
+            calendar_version="synth_source_gap",
+            snapshot_id="synth_source_gap",
+            coverage_start=date(2026, 7, 1),
+            coverage_end=date(2026, 7, 3),
+            timezone="Asia/Kolkata",
+            sources=(
+                _synth_source(
+                    covered_from=date(2026, 7, 2),
+                    covered_to=date(2026, 7, 3),
+                ),
+            ),
+            schedule_windows=(
+                ScheduleWindowRef(
+                    schedule_id="synth_schedule",
+                    version="2.0",
+                    effective_from=date(2026, 7, 1),
+                    effective_to=date(2026, 7, 3),
+                    source_refs=("synth_src",),
+                ),
+            ),
+            calendar_complete=True,
+        )
+
+
+@pytest.mark.unit
+def test_calendar_rejects_overlapping_schedule_windows() -> None:
+    with pytest.raises(CalendarError, match="overlap"):
+        TradingCalendarSnapshot(
+            exchange="NSE",
+            segment="NSE_EQ",
+            calendar_version="synth_schedule_overlap",
+            snapshot_id="synth_schedule_overlap",
+            coverage_start=date(2026, 7, 1),
+            coverage_end=date(2026, 7, 3),
+            timezone="Asia/Kolkata",
+            sources=(_synth_source(covered_from=date(2026, 7, 1), covered_to=date(2026, 7, 3)),),
+            schedule_windows=(
+                ScheduleWindowRef(
+                    schedule_id="schedule_a",
+                    version="2.0",
+                    effective_from=date(2026, 7, 1),
+                    effective_to=date(2026, 7, 2),
+                    source_refs=("synth_src",),
+                ),
+                ScheduleWindowRef(
+                    schedule_id="schedule_b",
+                    version="2.0",
+                    effective_from=date(2026, 7, 2),
+                    effective_to=date(2026, 7, 3),
+                    source_refs=("synth_src",),
+                ),
+            ),
+            calendar_complete=True,
+        )
+
+
+@pytest.mark.unit
+def test_regular_day_resolution_uses_effective_schedule_window_metadata() -> None:
+    snapshot = TradingCalendarSnapshot(
+        exchange="NSE",
+        segment="NSE_EQ",
+        calendar_version="synth_schedule_window",
+        snapshot_id="synth_schedule_window",
+        coverage_start=date(2026, 7, 1),
+        coverage_end=date(2026, 7, 3),
+        timezone="Asia/Kolkata",
+        sources=(_synth_source(covered_from=date(2026, 7, 1), covered_to=date(2026, 7, 3)),),
+        schedule_windows=(
+            ScheduleWindowRef(
+                schedule_id="custom_nse_cash_session",
+                version="9.9",
+                effective_from=date(2026, 7, 1),
+                effective_to=date(2026, 7, 3),
+                source_refs=("synth_src",),
+            ),
+        ),
+        calendar_complete=True,
+        review_status="verified_complete",
+    )
+    resolved = snapshot.resolve_day(date(2026, 7, 1))
+    assert resolved.schedule is not None
+    assert resolved.schedule.schedule_id == "custom_nse_cash_session"
+    assert resolved.schedule.version == "9.9"
