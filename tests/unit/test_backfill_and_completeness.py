@@ -1,4 +1,4 @@
-"""Offline unit tests for Problem A backfill, completeness gate, and tick-size unit guard."""
+"""Offline tests for backfill, completeness, and instrument tick-size guards."""
 
 from __future__ import annotations
 
@@ -30,8 +30,8 @@ from fuzzy_journey.data.validation import (
     CalendarDayRule,
     CalendarDayType,
     CalendarSourceRef,
-    ScheduleWindowRef,
     MissingBarReason,
+    ScheduleWindowRef,
     TradingCalendarSnapshot,
     evaluate_completeness,
     write_completeness_report,
@@ -872,7 +872,8 @@ def test_completeness_accounts_for_closing_auction_bars_separately() -> None:
         lifecycle=lifecycle,
         cas_eligible=True,
     )
-    assert unknown_cas.final_status != "COMPLETE"
+    assert unknown_cas.final_status == "NOT_ASSESSED"
     assert unknown_cas.sessions[0].cas_eligibility_status == "NOT_ASSESSED"
+    assert unknown_cas.sessions[0].unassessed_cas_observation_count == 4
     assert unknown_cas.expected_closing_auction_bar_count == 0
 
