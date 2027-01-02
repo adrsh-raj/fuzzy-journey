@@ -760,9 +760,10 @@ def evaluate_completeness(
         blocking_reasons.append("UNKNOWN_GAPS_PRESENT")
 
     all_expected_no_bar = total_expected > 0 and all(
-        r.provider_no_bar_count == r.expected_continuous_bars
+        r.provider_no_bar_count
+        == (r.expected_continuous_bars + r.expected_closing_auction_bars)
         for r in session_rows
-        if r.expected_continuous_bars > 0
+        if (r.expected_continuous_bars + r.expected_closing_auction_bars) > 0
     )
     if blocking_reasons or unassessed_days:
         incomplete_prefixes = (
