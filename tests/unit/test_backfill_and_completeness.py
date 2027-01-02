@@ -876,4 +876,3 @@ def test_completeness_accounts_for_closing_auction_bars_separately() -> None:
     assert unknown_cas.sessions[0].cas_eligibility_status == "NOT_ASSESSED"
     assert unknown_cas.sessions[0].unassessed_cas_observation_count == 4
     assert unknown_cas.expected_closing_auction_bar_count == 0
-
