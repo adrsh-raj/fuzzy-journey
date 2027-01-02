@@ -1,5 +1,17 @@
 """Historical candle schema, timezone, OHLC, session, duplicate, and coverage validation."""
 
+from fuzzy_journey.data.validation.calendar import (
+    CALENDAR_SCHEMA_VERSION,
+    CalendarDayRule,
+    CalendarDayType,
+    CalendarError,
+    CalendarSourceRef,
+    ResolvedCalendarDay,
+    ScheduleWindowRef,
+    TradingCalendarSnapshot,
+    load_calendar_snapshot,
+    load_exchange_calendar_json,
+)
 from fuzzy_journey.data.validation.candles import (
     DEFAULT_SESSION_END,
     DEFAULT_SESSION_START,
@@ -8,6 +20,14 @@ from fuzzy_journey.data.validation.candles import (
     ValidationIssue,
     ValidationReport,
     validate_candles,
+)
+from fuzzy_journey.data.validation.completeness import (
+    COMPLETENESS_REPORT_SCHEMA_VERSION,
+    CompletenessReport,
+    MissingBarReason,
+    SessionCompletenessRow,
+    evaluate_completeness,
+    write_completeness_report,
 )
 from fuzzy_journey.data.validation.schedules import (
     CAS_INITIAL_EFFECTIVE_DATE,
@@ -30,8 +50,10 @@ from fuzzy_journey.data.validation.schedules import (
 )
 
 __all__ = [
+    "CALENDAR_SCHEMA_VERSION",
     "CAS_INITIAL_EFFECTIVE_DATE",
     "CAS_REVISED_EFFECTIVE_DATE",
+    "COMPLETENESS_REPORT_SCHEMA_VERSION",
     "DEFAULT_SESSION_END",
     "DEFAULT_SESSION_START",
     "NSE_EQ_CAS_FROM_2026_12_07_V1",
@@ -44,14 +66,28 @@ __all__ = [
     "SESSION_CLASS_CLOSING_AUCTION",
     "SESSION_CLASS_CONTINUOUS",
     "SESSION_CLASS_UNCLASSIFIED_EXTENDED",
+    "CalendarDayRule",
+    "CalendarDayType",
+    "CalendarError",
+    "CalendarSourceRef",
+    "CompletenessReport",
     "ExchangeCalendar",
+    "MissingBarReason",
+    "ResolvedCalendarDay",
     "ResolvedDaySchedule",
+    "ScheduleWindowRef",
     "SessionClassReport",
+    "SessionCompletenessRow",
     "SessionSchedule",
+    "TradingCalendarSnapshot",
     "ValidationIssue",
     "ValidationReport",
     "classify_bar_time",
+    "evaluate_completeness",
     "is_ambiguous_cas_window_time",
+    "load_calendar_snapshot",
+    "load_exchange_calendar_json",
     "resolve_session_schedule",
     "validate_candles",
+    "write_completeness_report",
 ]

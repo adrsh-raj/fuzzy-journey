@@ -27,7 +27,8 @@ Parsed from official Upstox `NSE.json.gz` (or `complete.json.gz`) filtered to `e
 | `exchange` | string | Yes | Always `"NSE"` |
 | `segment` | string | Yes | Always `"NSE_EQ"` |
 | `instrument_type` | string | Yes | Always `"EQ"` |
-| `tick_size` | float \| null | No | Raw provider value; unit semantics are not independently verified. Do not use for tick rounding until confirmed against authoritative Upstox documentation. |
+| `tick_size` | float \| null | No | Raw provider value; unit semantics (rupees vs paise) are unconfirmed in Upstox docs (official example shows `5.0` for `JOCIL`; local `2026-12-31` snapshot shows `1.0`–`500.0`). Never implicitly convert or round |
+| `tick_size_unit_status` | string | Yes | `"unconfirmed"` (default) or `"verified"`; `require_verified_tick_size_unit()` fails closed while `"unconfirmed"` |
 | `lot_size` | int \| null | No | Minimum lot size when present |
 | `exchange_token` | string \| null | No | Descriptive metadata only; **never** used as permanent identity |
 | `source` | string | Yes | Official Upstox download URL |
@@ -225,4 +226,15 @@ Equivalent re-fetches create another source-provenance link without replacing th
 
 Canonical manifests (`<data_dir>/manifests/canonical_<provider>_<safe_key>_<interval>_<from>_<to>_nv<ver>.json`) record relative paths only (no absolute user paths or credentials), `run_id`, `run_key`, `status`, `dry_run`, `database_modified`, source SHA256, schema/normalization/session versions, schedule IDs/sources, row-outcome counts, `zero_volume_accepted`, `outlier_flagged_accepted`, separate `continuous_accepted` / `closing_auction_accepted`, missing intervals/trading dates, `coverage_status`, `warnings`, `provenance`, and `source_commit_sha`.
 
-**Manifest integrity note:** canonical manifest writers publish a detached `.sha256` sidecar. This detects accidental or one-sided alteration, but it is **not** a digital signature. A checksum and its manifest can both be replaced by an actor who controls both; pin or back up the expected checksum independently for stronger tamper evidence.
+**Manifest integrity note:** canonical manifest writers publish a detached `.sha256` sidecar. This detects accidental or one-sided alteration, but it is **not** a digital signature. A checksum and its manifest can both be replaced by an actor who controls both; pin or back up the expected checksum independently for stronger tamper evidence (see [ADR 0002](DECISIONS/0002-manifest-authenticity-and-data-truth-controls.md)).
+
+## 8. Data-Truth Closure Additions (PR #8 — Draft)
+
+- **`InstrumentLifecycle` (`src/fuzzy_journey/data/models.py`):** optional verified `listing_date`/`delisting_date`, `verified` flag, source provenance/SHA-256, and `InstrumentIdentityChange` history. Today's BOD master never sets `verified=True`.
+- **Durable Backfill Journal (`backfill_state.sqlite3`, `src/fuzzy_journey/data/ingestion/backfill.py`):** `backfill_chunks` and `backfill_attempts` track chunk statuses (`PENDING`, `SUCCEEDED`, `SUCCEEDED_NO_DATA`, `FAILED_RETRYABLE`, `FAILED_PERMANENT`) and repeated-delivery classification (`INITIAL_DELIVERY`, `IDENTICAL_DELIVERY`, `CHANGED_DELIVERY`) separately from `canonical_candles`.
+- **Completeness Report (`src/fuzzy_journey/data/validation/completeness.py`, schema `"1.0"`):** deterministic JSON (+ `.sha256` sidecar) and CSV report using the 10-code taxonomy (`EXPECTED_BAR_MISSING`, `EXCHANGE_CLOSED`, `SPECIAL_SESSION_RULE`, `OUTSIDE_INSTRUMENT_LIFETIME`, `PROVIDER_RETURNED_NO_BAR`, `ACQUISITION_FAILED`, `QUARANTINED`, `DUPLICATE_DELIVERY`, `ZERO_VOLUME_VALID`, `UNKNOWN`) and strict 7-point `COMPLETE` gate.
+- **Versioned Trading Calendar (`TradingCalendarSnapshot`, `src/fuzzy_journey/data/validation/calendar.py`, schema `"1.0"`):** `CalendarSourceRef` (URL, circular ref, publication/retrieval UTC timestamps, SHA-256), `CalendarDayRule` (`regular_trading_day`, `exchange_holiday`, `special_session`, `muhurat_session`, `shortened_session`, `exceptional_closure`, `timing_change`, `pending_session`, optional CAS vs non-CAS split bounds), `weekend_holidays`, `pending_dates`, and fail-closed `calendar_complete` validation.
+- **Corporate Actions & Price Basis (`src/fuzzy_journey/data/corporate_actions/`, policy/manifest `"1.0"`):**
+  - `PriceBasis`: `RAW_UNADJUSTED`, `PROVIDER_ADJUSTED`, `SPLIT_BONUS_ADJUSTED`, `DIVIDEND_ADJUSTED`, `TOTAL_RETURN`, `UNCONFIRMED`.
+  - `CorporateActionType`: `stock_split`, `bonus_issue`, `rights_issue`, `cash_dividend`, `special_dividend`, `merger`, `demerger`, `reverse_split`, `identity_change`, `other`.
+  - `AdjustedCandle` and `AdjustmentManifest` are kept strictly separate from raw `CanonicalCandle` records and raw files. Real Upstox series remain `UNCONFIRMED`; adjustment code is exercised only on clearly labelled synthetic test fixtures.

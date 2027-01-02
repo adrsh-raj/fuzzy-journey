@@ -292,6 +292,8 @@ class FeatureRecord:
     ema_by_period: Mapping[int, float | None] = field(default_factory=lambda: MappingProxyType({}))
     pct_returns: Mapping[int, float | None] = field(default_factory=lambda: MappingProxyType({}))
     log_returns: Mapping[int, float | None] = field(default_factory=lambda: MappingProxyType({}))
+    # Explicit resolved price-basis label (Feature Schema v1.4).
+    price_basis: str = "UNCONFIRMED"
 
     def __post_init__(self) -> None:
         for field_name in (
@@ -480,6 +482,7 @@ class FeatureRecord:
             "preceding_intraday_gap": self.preceding_intraday_gap,
             "input_quality_flags": list(self.input_quality_flags),
             "warnings": list(self.warnings),
+            "price_basis": self.price_basis,
         }
 
 
@@ -505,6 +508,7 @@ class FeatureBatchSummary:
     session_completeness: SessionCompletenessReport
     config: FeatureConfig
     warnings: tuple[str, ...] = ()
+    price_basis: str | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.config, FeatureConfig):
@@ -588,6 +592,7 @@ class FeatureBatchSummary:
             "session_completeness": self.session_completeness.to_dict(),
             "config": self.config.to_dict(),
             "warnings": list(self.warnings),
+            "price_basis": self.price_basis,
         }
 
 

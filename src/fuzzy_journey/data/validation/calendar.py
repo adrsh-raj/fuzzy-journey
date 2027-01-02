@@ -1,0 +1,965 @@
+"""Versioned, provenance-backed NSE Capital Market trading calendar snapshots.
+
+Replaces holiday-only lists with explicit day-type semantics (regular sessions,
+holidays, special sessions, Muhurat sessions with optional CAS vs non-CAS split,
+shortened sessions, exceptional closures, timing changes, and pending sessions).
+
+Fail-closed invariants:
+- ``calendar_complete=True`` requires at least one verified source with URL,
+  circular reference, publication date, UTC retrieval timestamp, and SHA-256
+  checksum, plus zero ``pending_session`` entries and zero unverified rules.
+- Pending special-session dates (such as 2027-10-29 Diwali Laxmi Pujan before
+  NSE notifies Muhurat timings) are never treated as regular trading sessions.
+- Weekends are closed unless an explicit verified special/Muhurat/shortened/
+  timing-change rule exists for that date.
+- Backward-compatible conversion to :class:`ExchangeCalendar` is provided via
+  :meth:`TradingCalendarSnapshot.to_exchange_calendar`.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import date, datetime, time, timedelta
+from enum import StrEnum
+from pathlib import Path
+from types import MappingProxyType
+from zoneinfo import ZoneInfo
+
+from fuzzy_journey.data.validation.candles import DEFAULT_EXCHANGE_TIMEZONE, ExchangeCalendar
+from fuzzy_journey.data.validation.schedules import (
+    CAS_INITIAL_EFFECTIVE_DATE,
+    SESSION_CLASSIFICATION_VERSION,
+    SessionSchedule,
+    resolve_session_schedule,
+)
+
+CALENDAR_SCHEMA_VERSION = "1.0"
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+_OPEN_DAY_TYPES = frozenset(
+    {
+        "regular_trading_day",
+        "special_session",
+        "muhurat_session",
+        "shortened_session",
+        "timing_change",
+    }
+)
+_CLOSED_DAY_TYPES = frozenset(
+    {
+        "exchange_holiday",
+        "exceptional_closure",
+        "pending_session",
+    }
+)
+
+
+class CalendarError(ValueError):
+    """Raised when a versioned trading calendar snapshot is invalid or incomplete."""
+
+
+class CalendarDayType(StrEnum):
+    """Explicit day classification in a versioned NSE trading calendar."""
+
+    REGULAR_TRADING_DAY = "regular_trading_day"
+    EXCHANGE_HOLIDAY = "exchange_holiday"
+    SPECIAL_SESSION = "special_session"
+    MUHURAT_SESSION = "muhurat_session"
+    SHORTENED_SESSION = "shortened_session"
+    EXCEPTIONAL_CLOSURE = "exceptional_closure"
+    TIMING_CHANGE = "timing_change"
+    PENDING_SESSION = "pending_session"
+
+
+def _parse_date_strict(raw: object, name: str) -> date:
+    if isinstance(raw, date) and not isinstance(raw, datetime):
+        return raw
+    if not isinstance(raw, str) or not raw.strip():
+        raise CalendarError(f"{name} must be a YYYY-MM-DD date string.")
+    try:
+        return date.fromisoformat(raw.strip())
+    except ValueError as exc:
+        raise CalendarError(f"{name} has invalid ISO date {raw!r}.") from exc
+
+
+def _parse_optional_date(raw: object, name: str) -> date | None:
+    if raw is None:
+        return None
+    return _parse_date_strict(raw, name)
+
+
+def _parse_optional_time(raw: object, name: str) -> time | None:
+    if raw is None:
+        return None
+    if isinstance(raw, time):
+        parsed = raw
+    elif isinstance(raw, str) and raw.strip():
+        try:
+            parsed = time.fromisoformat(raw.strip())
+        except ValueError as exc:
+            raise CalendarError(f"{name} has invalid ISO time {raw!r}.") from exc
+    else:
+        raise CalendarError(f"{name} must be HH:MM or HH:MM:SS time string or null.")
+    if parsed.tzinfo is not None:
+        raise CalendarError(f"{name} must be a naive {DEFAULT_EXCHANGE_TIMEZONE} local time.")
+    return parsed
+
+
+def _require_5m_grid(value: time, name: str) -> None:
+    if value.minute % 5 != 0 or value.second != 0 or value.microsecond != 0:
+        raise CalendarError(f"{name} ({value.isoformat()}) must align to the 5-minute grid.")
+
+
+def _validate_utc_iso(raw: str, name: str) -> str:
+    cleaned = raw.strip()
+    if not cleaned:
+        raise CalendarError(f"{name} must not be empty.")
+    normalized = cleaned[:-1] + "+00:00" if cleaned.endswith("Z") else cleaned
+    try:
+        parsed = datetime.fromisoformat(normalized)
+    except ValueError as exc:
+        raise CalendarError(f"{name} is invalid ISO 8601: {raw!r}.") from exc
+    if parsed.tzinfo is None or parsed.utcoffset() != timedelta(0):
+        raise CalendarError(f"{name} must be timezone-aware UTC (+00:00).")
+    return parsed.isoformat()
+
+
+def _validate_pair(
+    start: time | None,
+    end: time | None,
+    *,
+    label: str,
+    require_grid: bool = True,
+) -> None:
+    if (start is None) != (end is None):
+        raise CalendarError(f"{label} requires both start and end times (or both null).")
+    if start is not None and end is not None:
+        if end < start:
+            raise CalendarError(f"{label} end ({end.isoformat()}) precedes start.")
+        if require_grid:
+            _require_5m_grid(start, f"{label}_start")
+            _require_5m_grid(end, f"{label}_end")
+
+
+@dataclass(frozen=True)
+class CalendarSourceRef:
+    """Traceable primary-source reference for a calendar snapshot."""
+
+    source_id: str
+    source_url: str
+    title: str
+    circular_ref: str
+    published_on: date
+    retrieved_at_utc: str
+    covered_from: date
+    covered_to: date
+    exchange_segment: str
+    timezone: str = DEFAULT_EXCHANGE_TIMEZONE
+    sha256: str | None = None
+    review_status: str = "verified"  # "verified" | "pending_review" | "unavailable"
+    notes: str = ""
+
+    def __post_init__(self) -> None:
+        for fname in ("source_id", "source_url", "title", "circular_ref", "exchange_segment"):
+            val = getattr(self, fname)
+            if not isinstance(val, str) or not val.strip():
+                raise CalendarError(f"CalendarSourceRef.{fname} must be a non-empty string.")
+        if self.timezone != DEFAULT_EXCHANGE_TIMEZONE:
+            raise CalendarError(
+                f"CalendarSourceRef.timezone must be {DEFAULT_EXCHANGE_TIMEZONE!r} "
+                f"(got {self.timezone!r})."
+            )
+        if self.covered_to < self.covered_from:
+            raise CalendarError("CalendarSourceRef.covered_to precedes covered_from.")
+        norm_utc = _validate_utc_iso(self.retrieved_at_utc, "CalendarSourceRef.retrieved_at_utc")
+        object.__setattr__(self, "retrieved_at_utc", norm_utc)
+        if self.sha256 is not None and _SHA256_RE.fullmatch(self.sha256) is None:
+            raise CalendarError(
+                "CalendarSourceRef.sha256 must be a 64-character lowercase hex digest or None."
+            )
+
+    def to_dict(self) -> dict[str, object]:
+        """Serialize to a deterministic JSON-compatible dictionary."""
+        return {
+            "source_id": self.source_id,
+            "source_url": self.source_url,
+            "title": self.title,
+            "circular_ref": self.circular_ref,
+            "published_on": self.published_on.isoformat(),
+            "retrieved_at_utc": self.retrieved_at_utc,
+            "covered_from": self.covered_from.isoformat(),
+            "covered_to": self.covered_to.isoformat(),
+            "exchange_segment": self.exchange_segment,
+            "timezone": self.timezone,
+            "sha256": self.sha256,
+            "review_status": self.review_status,
+            "notes": self.notes,
+        }
+
+
+@dataclass(frozen=True)
+class CalendarDayRule:
+    """Explicit session rule for one exchange-local date in ``Asia/Kolkata``.
+
+    All ``continuous_*`` and ``closing_auction_*`` times follow the repository's
+    5-minute bar-start convention in IST (e.g., wall-clock ``14:20-15:15`` uses
+    bar-starts ``14:20..15:10``). Optional ``cas_continuous_*`` captures sessions
+    like Diwali Muhurat 2026 (``NSE/CMTR/76941``) where CAS and non-CAS stocks
+    have different continuous close times.
+    """
+
+    trading_date: date
+    day_type: str
+    reason: str
+    source_refs: tuple[str, ...] = ()
+    pre_open_start: time | None = None
+    pre_open_end: time | None = None
+    continuous_start: time | None = None
+    continuous_end: time | None = None
+    cas_continuous_start: time | None = None
+    cas_continuous_end: time | None = None
+    closing_auction_start: time | None = None
+    closing_auction_end: time | None = None
+    closing_auction_wall_window: str | None = None
+    expected_schedule_id: str | None = None
+    is_verified: bool = True
+    notes: str = ""
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.trading_date, date) or isinstance(self.trading_date, datetime):
+            raise CalendarError("CalendarDayRule.trading_date must be a date-only object.")
+        valid_types = {member.value for member in CalendarDayType}
+        if self.day_type not in valid_types:
+            raise CalendarError(
+                f"Unsupported CalendarDayRule.day_type {self.day_type!r}; "
+                f"expected one of {sorted(valid_types)}."
+            )
+        if not isinstance(self.is_verified, bool):
+            raise CalendarError("CalendarDayRule.is_verified must be an actual bool.")
+        if not isinstance(self.reason, str) or not self.reason.strip():
+            raise CalendarError("CalendarDayRule.reason must be a non-empty string.")
+        _validate_pair(
+            self.pre_open_start,
+            self.pre_open_end,
+            label="pre_open",
+            require_grid=False,
+        )
+        _validate_pair(self.continuous_start, self.continuous_end, label="continuous")
+        _validate_pair(self.cas_continuous_start, self.cas_continuous_end, label="cas_continuous")
+        _validate_pair(
+            self.closing_auction_start,
+            self.closing_auction_end,
+            label="closing_auction",
+        )
+        if self.day_type in _CLOSED_DAY_TYPES and any(
+            t is not None
+            for t in (
+                self.continuous_start,
+                self.cas_continuous_start,
+                self.closing_auction_start,
+            )
+        ):
+            raise CalendarError(
+                f"Closed/pending day_type {self.day_type!r} on {self.trading_date.isoformat()} "
+                "cannot declare live continuous or closing-auction session bounds."
+            )
+        if self.day_type in _OPEN_DAY_TYPES and self.continuous_start is None:
+            raise CalendarError(
+                f"Open day_type {self.day_type!r} on {self.trading_date.isoformat()} "
+                "requires continuous_start and continuous_end bar-start times."
+            )
+        object.__setattr__(self, "source_refs", tuple(self.source_refs))
+
+    @property
+    def is_trading_day(self) -> bool:
+        return self.day_type in _OPEN_DAY_TYPES
+
+    def to_dict(self) -> dict[str, object]:
+        """Serialize to a deterministic JSON-compatible dictionary."""
+        return {
+            "trading_date": self.trading_date.isoformat(),
+            "day_type": self.day_type,
+            "reason": self.reason,
+            "source_refs": list(self.source_refs),
+            "pre_open_start": self.pre_open_start.isoformat() if self.pre_open_start else None,
+            "pre_open_end": self.pre_open_end.isoformat() if self.pre_open_end else None,
+            "continuous_start": (
+                self.continuous_start.isoformat() if self.continuous_start else None
+            ),
+            "continuous_end": self.continuous_end.isoformat() if self.continuous_end else None,
+            "cas_continuous_start": (
+                self.cas_continuous_start.isoformat() if self.cas_continuous_start else None
+            ),
+            "cas_continuous_end": (
+                self.cas_continuous_end.isoformat() if self.cas_continuous_end else None
+            ),
+            "closing_auction_start": (
+                self.closing_auction_start.isoformat() if self.closing_auction_start else None
+            ),
+            "closing_auction_end": (
+                self.closing_auction_end.isoformat() if self.closing_auction_end else None
+            ),
+            "closing_auction_wall_window": self.closing_auction_wall_window,
+            "expected_schedule_id": self.expected_schedule_id,
+            "is_verified": self.is_verified,
+            "notes": self.notes,
+        }
+
+
+@dataclass(frozen=True)
+class ScheduleWindowRef:
+    """Effective date window linking a calendar snapshot to a session schedule ID."""
+
+    schedule_id: str
+    version: str
+    effective_from: date
+    effective_to: date | None
+    source_refs: tuple[str, ...] = ()
+    notes: str = ""
+
+    def __post_init__(self) -> None:
+        if not self.schedule_id.strip() or not self.version.strip():
+            raise CalendarError("ScheduleWindowRef requires non-empty schedule_id and version.")
+        if self.effective_to is not None and self.effective_to < self.effective_from:
+            raise CalendarError("ScheduleWindowRef.effective_to precedes effective_from.")
+        object.__setattr__(self, "source_refs", tuple(self.source_refs))
+
+    def to_dict(self) -> dict[str, object]:
+        """Serialize to a deterministic JSON-compatible dictionary."""
+        return {
+            "schedule_id": self.schedule_id,
+            "version": self.version,
+            "effective_from": self.effective_from.isoformat(),
+            "effective_to": self.effective_to.isoformat() if self.effective_to else None,
+            "source_refs": list(self.source_refs),
+            "notes": self.notes,
+        }
+
+
+@dataclass(frozen=True)
+class ResolvedCalendarDay:
+    """Resolved session classification, schedule, and expected 5m bar-start slots."""
+
+    trading_date: date
+    day_type: str
+    is_trading_day: bool
+    is_verified: bool
+    reason: str
+    schedule: SessionSchedule | None
+    eligibility_status: str
+    continuous_slots_ist: tuple[datetime, ...]
+    closing_auction_slots_ist: tuple[datetime, ...]
+    source_refs: tuple[str, ...]
+
+
+def _enumerate_slots(
+    trading_date: date,
+    start: time | None,
+    end: time | None,
+    tz: ZoneInfo,
+) -> tuple[datetime, ...]:
+    if start is None or end is None:
+        return ()
+    current = datetime.combine(trading_date, start, tzinfo=tz)
+    stop = datetime.combine(trading_date, end, tzinfo=tz)
+    slots: list[datetime] = []
+    while current <= stop:
+        slots.append(current)
+        current += timedelta(minutes=5)
+    return tuple(slots)
+
+
+@dataclass(frozen=True)
+class TradingCalendarSnapshot:
+    """Immutable, versioned, provenance-backed NSE trading calendar snapshot."""
+
+    exchange: str
+    segment: str
+    calendar_version: str
+    snapshot_id: str
+    coverage_start: date
+    coverage_end: date
+    timezone: str
+    sources: tuple[CalendarSourceRef, ...]
+    day_rules: Mapping[date, CalendarDayRule] = field(default_factory=lambda: MappingProxyType({}))
+    schedule_windows: tuple[ScheduleWindowRef, ...] = ()
+    weekend_holidays: tuple[tuple[date, str], ...] = ()
+    pending_dates: frozenset[date] = frozenset()
+    calendar_complete: bool = False
+    review_status: str = "partial"  # "verified_complete" | "partial" | "pending_review"
+    supersedes_version: str | None = None
+    change_record: str = ""
+    schema_version: str = CALENDAR_SCHEMA_VERSION
+
+    def __post_init__(self) -> None:
+        if self.exchange != "NSE":
+            raise CalendarError(f"TradingCalendarSnapshot.exchange must be 'NSE' ({self.exchange})")
+        if self.segment not in {"NSE_EQ", "Capital Market"}:
+            raise CalendarError(
+                f"TradingCalendarSnapshot.segment must be 'NSE_EQ' or 'Capital Market' "
+                f"(got {self.segment!r})."
+            )
+        if self.timezone != DEFAULT_EXCHANGE_TIMEZONE:
+            raise CalendarError(
+                f"TradingCalendarSnapshot.timezone must be {DEFAULT_EXCHANGE_TIMEZONE!r}."
+            )
+        if not self.calendar_version.strip() or not self.snapshot_id.strip():
+            raise CalendarError("calendar_version and snapshot_id must be non-empty.")
+        if self.coverage_end < self.coverage_start:
+            raise CalendarError("coverage_end precedes coverage_start.")
+        if not isinstance(self.calendar_complete, bool):
+            raise CalendarError("calendar_complete must be an actual bool.")
+
+        sources_tuple = tuple(self.sources)
+        known_source_ids = {s.source_id for s in sources_tuple}
+        object.__setattr__(self, "sources", sources_tuple)
+        object.__setattr__(self, "schedule_windows", tuple(self.schedule_windows))
+        object.__setattr__(self, "weekend_holidays", tuple(self.weekend_holidays))
+        object.__setattr__(self, "pending_dates", frozenset(self.pending_dates))
+
+        copied_rules: dict[date, CalendarDayRule] = {}
+        for day, rule in self.day_rules.items():
+            if not isinstance(day, date) or isinstance(day, datetime):
+                raise CalendarError("day_rules keys must be date-only objects.")
+            if not isinstance(rule, CalendarDayRule):
+                raise CalendarError("day_rules values must be CalendarDayRule instances.")
+            if rule.trading_date != day:
+                raise CalendarError(
+                    f"day_rules key {day.isoformat()} does not match rule.trading_date."
+                )
+            if not (self.coverage_start <= day <= self.coverage_end):
+                raise CalendarError(
+                    f"day_rules date {day.isoformat()} lies outside coverage "
+                    f"[{self.coverage_start.isoformat()}, {self.coverage_end.isoformat()}]."
+                )
+            for ref in rule.source_refs:
+                if ref not in known_source_ids:
+                    raise CalendarError(
+                        f"day_rules[{day.isoformat()}] references unknown source_id {ref!r}."
+                    )
+            copied_rules[day] = rule
+        object.__setattr__(self, "day_rules", MappingProxyType(copied_rules))
+
+        for pending in self.pending_dates:
+            if not (self.coverage_start <= pending <= self.coverage_end):
+                raise CalendarError(
+                    f"pending_date {pending.isoformat()} lies outside coverage range."
+                )
+
+        if self.calendar_complete:
+            if not sources_tuple:
+                raise CalendarError("calendar_complete=True requires at least one source.")
+            for src in sources_tuple:
+                if src.sha256 is None or src.review_status != "verified":
+                    raise CalendarError(
+                        f"calendar_complete=True requires verified source snapshots with SHA-256 "
+                        f"(source {src.source_id!r} has sha256={src.sha256!r}, "
+                        f"review_status={src.review_status!r})."
+                    )
+            if self.pending_dates:
+                pending_list = ", ".join(sorted(d.isoformat() for d in self.pending_dates))
+                raise CalendarError(
+                    f"calendar_complete=True is forbidden while pending_dates exist: "
+                    f"{pending_list}."
+                )
+            for day, rule in copied_rules.items():
+                if rule.day_type == CalendarDayType.PENDING_SESSION.value:
+                    raise CalendarError(
+                        f"calendar_complete=True is forbidden with pending_session on "
+                        f"{day.isoformat()}."
+                    )
+                if not rule.is_verified:
+                    raise CalendarError(
+                        f"calendar_complete=True is forbidden with unverified rule on "
+                        f"{day.isoformat()}."
+                    )
+
+    def is_complete_for_range(self, start: date, end: date) -> tuple[bool, str]:
+        """Check whether this snapshot authoritatively covers ``[start, end]``."""
+        if end < start:
+            return False, "INVALID_RANGE"
+        if start < self.coverage_start or end > self.coverage_end:
+            return (
+                False,
+                f"OUTSIDE_CALENDAR_COVERAGE({self.coverage_start.isoformat()}.."
+                f"{self.coverage_end.isoformat()})",
+            )
+        pending_in_range = sorted(d.isoformat() for d in self.pending_dates if start <= d <= end)
+        if pending_in_range:
+            return False, f"PENDING_SESSION_DATES({','.join(pending_in_range)})"
+        pending_rules = sorted(
+            d.isoformat()
+            for d, rule in self.day_rules.items()
+            if start <= d <= end
+            and (rule.day_type == CalendarDayType.PENDING_SESSION.value or not rule.is_verified)
+        )
+        if pending_rules:
+            return False, f"UNVERIFIED_OR_PENDING_RULES({','.join(pending_rules)})"
+        if not self.calendar_complete:
+            return False, f"CALENDAR_SNAPSHOT_INCOMPLETE({self.calendar_version})"
+        return True, "VERIFIED_COMPLETE"
+
+    def resolve_day(
+        self,
+        trading_date: date,
+        *,
+        cas_eligible: bool | None = None,
+        cas_eligible_as_of_date: date | None = None,
+        historical_cas_eligibility_confirmed: bool = False,
+    ) -> ResolvedCalendarDay:
+        """Resolve day type, schedule, and expected IST 5m bar-start slots."""
+        tz = ZoneInfo(DEFAULT_EXCHANGE_TIMEZONE)
+        if not (self.coverage_start <= trading_date <= self.coverage_end):
+            return ResolvedCalendarDay(
+                trading_date=trading_date,
+                day_type=CalendarDayType.PENDING_SESSION.value,
+                is_trading_day=False,
+                is_verified=False,
+                reason="Date outside calendar snapshot coverage.",
+                schedule=None,
+                eligibility_status="NOT_ASSESSED",
+                continuous_slots_ist=(),
+                closing_auction_slots_ist=(),
+                source_refs=(),
+            )
+
+        rule = self.day_rules.get(trading_date)
+        if rule is not None:
+            if not rule.is_trading_day:
+                return ResolvedCalendarDay(
+                    trading_date=trading_date,
+                    day_type=rule.day_type,
+                    is_trading_day=False,
+                    is_verified=rule.is_verified,
+                    reason=rule.reason,
+                    schedule=None,
+                    eligibility_status=(
+                        "NOT_APPLICABLE"
+                        if trading_date < CAS_INITIAL_EFFECTIVE_DATE
+                        else "NOT_ASSESSED"
+                    ),
+                    continuous_slots_ist=(),
+                    closing_auction_slots_ist=(),
+                    source_refs=rule.source_refs,
+                )
+
+            if rule.continuous_start is None or rule.continuous_end is None:
+                raise CalendarError(
+                    f"Open rule on {trading_date.isoformat()} missing continuous bounds."
+                )
+            cont_start = rule.continuous_start
+            cont_end = rule.continuous_end
+            cas_start = rule.closing_auction_start
+            cas_end = rule.closing_auction_end
+            elig_status: str
+
+            if trading_date < CAS_INITIAL_EFFECTIVE_DATE:
+                elig_status = "NOT_APPLICABLE"
+                cas_start = None
+                cas_end = None
+            elif rule.cas_continuous_start is not None and rule.cas_continuous_end is not None:
+                date_confirmed = cas_eligible is not None and (
+                    historical_cas_eligibility_confirmed
+                    or (
+                        cas_eligible_as_of_date is not None
+                        and cas_eligible_as_of_date == trading_date
+                    )
+                )
+                if not date_confirmed:
+                    # Conservative unconfirmed split: only the guaranteed-continuous overlap
+                    # is emitted; differing CAS-window bars are not asserted.
+                    cont_start = max(rule.continuous_start, rule.cas_continuous_start)
+                    cont_end = min(rule.continuous_end, rule.cas_continuous_end)
+                    cas_start = None
+                    cas_end = None
+                    elig_status = "NOT_ASSESSED"
+                elif cas_eligible:
+                    cont_start = rule.cas_continuous_start
+                    cont_end = rule.cas_continuous_end
+                    elig_status = "CONFIRMED_ELIGIBLE"
+                else:
+                    cas_start = None
+                    cas_end = None
+                    elig_status = "CONFIRMED_NOT_ELIGIBLE"
+            else:
+                date_confirmed = cas_eligible is not None and (
+                    historical_cas_eligibility_confirmed
+                    or (
+                        cas_eligible_as_of_date is not None
+                        and cas_eligible_as_of_date == trading_date
+                    )
+                )
+                if not date_confirmed:
+                    elig_status = "NOT_ASSESSED"
+                else:
+                    elig_status = "CONFIRMED_ELIGIBLE" if cas_eligible else "CONFIRMED_NOT_ELIGIBLE"
+
+            schedule = SessionSchedule(
+                schedule_id=rule.expected_schedule_id
+                or f"calendar_{self.calendar_version}_{rule.day_type}",
+                version=SESSION_CLASSIFICATION_VERSION,
+                effective_from=trading_date,
+                effective_to=trading_date,
+                source="; ".join(rule.source_refs) or self.snapshot_id,
+                cas_applicability=(
+                    "pre_cas"
+                    if trading_date < CAS_INITIAL_EFFECTIVE_DATE
+                    else (
+                        "cas_eligible"
+                        if elig_status == "CONFIRMED_ELIGIBLE"
+                        else (
+                            "non_cas" if elig_status == "CONFIRMED_NOT_ELIGIBLE" else "unconfirmed"
+                        )
+                    )
+                ),
+                continuous_start=cont_start,
+                continuous_end=cont_end,
+                closing_auction_start=cas_start,
+                closing_auction_end=cas_end,
+                closing_auction_wall_window=(
+                    rule.closing_auction_wall_window if cas_start is not None else None
+                ),
+            )
+            return ResolvedCalendarDay(
+                trading_date=trading_date,
+                day_type=rule.day_type,
+                is_trading_day=True,
+                is_verified=rule.is_verified,
+                reason=rule.reason,
+                schedule=schedule,
+                eligibility_status=elig_status,
+                continuous_slots_ist=_enumerate_slots(trading_date, cont_start, cont_end, tz),
+                closing_auction_slots_ist=_enumerate_slots(trading_date, cas_start, cas_end, tz),
+                source_refs=rule.source_refs,
+            )
+
+        if trading_date in self.pending_dates:
+            return ResolvedCalendarDay(
+                trading_date=trading_date,
+                day_type=CalendarDayType.PENDING_SESSION.value,
+                is_trading_day=False,
+                is_verified=False,
+                reason="Pending official exchange session timing notification.",
+                schedule=None,
+                eligibility_status="NOT_ASSESSED",
+                continuous_slots_ist=(),
+                closing_auction_slots_ist=(),
+                source_refs=(),
+            )
+
+        if trading_date.weekday() >= 5:
+            return ResolvedCalendarDay(
+                trading_date=trading_date,
+                day_type=CalendarDayType.EXCHANGE_HOLIDAY.value,
+                is_trading_day=False,
+                is_verified=self.calendar_complete,
+                reason="Weekend (no sourced special session rule).",
+                schedule=None,
+                eligibility_status="NOT_APPLICABLE"
+                if trading_date < CAS_INITIAL_EFFECTIVE_DATE
+                else "NOT_ASSESSED",
+                continuous_slots_ist=(),
+                closing_auction_slots_ist=(),
+                source_refs=(),
+            )
+
+        resolved = resolve_session_schedule(
+            trading_date,
+            cas_eligible=cas_eligible,
+            cas_eligible_as_of_date=cas_eligible_as_of_date,
+            historical_cas_eligibility_confirmed=historical_cas_eligibility_confirmed,
+        )
+        return ResolvedCalendarDay(
+            trading_date=trading_date,
+            day_type=CalendarDayType.REGULAR_TRADING_DAY.value,
+            is_trading_day=True,
+            is_verified=self.calendar_complete,
+            reason="Standard weekday session under versioned schedule.",
+            schedule=resolved.schedule,
+            eligibility_status=resolved.eligibility_status,
+            continuous_slots_ist=_enumerate_slots(
+                trading_date,
+                resolved.schedule.continuous_start,
+                resolved.schedule.continuous_end,
+                tz,
+            ),
+            closing_auction_slots_ist=_enumerate_slots(
+                trading_date,
+                resolved.schedule.closing_auction_start,
+                resolved.schedule.closing_auction_end,
+                tz,
+            ),
+            source_refs=tuple(s.source_id for s in self.sources),
+        )
+
+    def to_exchange_calendar(self) -> ExchangeCalendar:
+        """Convert to Phase 1/2 :class:`ExchangeCalendar` preserving fail-closed semantics."""
+        holidays: set[date] = set(self.pending_dates)
+        specials: dict[date, tuple[time, time]] = {}
+        for day, rule in self.day_rules.items():
+            if not rule.is_trading_day:
+                holidays.add(day)
+            elif (
+                rule.day_type
+                in {
+                    CalendarDayType.SPECIAL_SESSION.value,
+                    CalendarDayType.MUHURAT_SESSION.value,
+                    CalendarDayType.SHORTENED_SESSION.value,
+                    CalendarDayType.TIMING_CHANGE.value,
+                }
+                and rule.continuous_start is not None
+                and rule.continuous_end is not None
+            ):
+                if rule.cas_continuous_start is not None and rule.cas_continuous_end is not None:
+                    # Conservative shared continuous window for legacy tuple-only ExchangeCalendar.
+                    specials[day] = (
+                        max(rule.continuous_start, rule.cas_continuous_start),
+                        min(rule.continuous_end, rule.cas_continuous_end),
+                    )
+                else:
+                    specials[day] = (rule.continuous_start, rule.continuous_end)
+        return ExchangeCalendar(
+            holidays=frozenset(holidays),
+            known_trading_dates=None,
+            special_sessions=specials,
+            calendar_complete=self.calendar_complete,
+        )
+
+    def to_dict(self) -> dict[str, object]:
+        """Serialize to a deterministic JSON-compatible dictionary."""
+        return {
+            "schema_version": self.schema_version,
+            "exchange": self.exchange,
+            "segment": self.segment,
+            "calendar_version": self.calendar_version,
+            "snapshot_id": self.snapshot_id,
+            "coverage_start": self.coverage_start.isoformat(),
+            "coverage_end": self.coverage_end.isoformat(),
+            "timezone": self.timezone,
+            "calendar_complete": self.calendar_complete,
+            "review_status": self.review_status,
+            "supersedes_version": self.supersedes_version,
+            "change_record": self.change_record,
+            "sources": [s.to_dict() for s in self.sources],
+            "schedule_windows": [w.to_dict() for w in self.schedule_windows],
+            "day_rules": [self.day_rules[d].to_dict() for d in sorted(self.day_rules)],
+            "weekend_holidays": [
+                {"date": d.isoformat(), "description": desc}
+                for d, desc in sorted(self.weekend_holidays)
+            ],
+            "pending_dates": sorted(d.isoformat() for d in self.pending_dates),
+        }
+
+
+def load_calendar_snapshot(path: Path) -> TradingCalendarSnapshot:
+    """Load and strictly validate a versioned ``TradingCalendarSnapshot`` JSON file."""
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise CalendarError(f"Unable to read calendar snapshot {path.name}: {exc}") from exc
+    if not isinstance(payload, Mapping):
+        raise CalendarError("Calendar snapshot root must be a JSON object.")
+
+    raw_sources = payload.get("sources")
+    if not isinstance(raw_sources, Sequence) or isinstance(raw_sources, (str, bytes)):
+        raise CalendarError("Calendar snapshot 'sources' must be a JSON array.")
+    sources: list[CalendarSourceRef] = []
+    for idx, item in enumerate(raw_sources):
+        if not isinstance(item, Mapping):
+            raise CalendarError(f"sources[{idx}] must be a JSON object.")
+        sources.append(
+            CalendarSourceRef(
+                source_id=str(item.get("source_id", "")),
+                source_url=str(item.get("source_url", "")),
+                title=str(item.get("title", "")),
+                circular_ref=str(item.get("circular_ref", "")),
+                published_on=_parse_date_strict(
+                    item.get("published_on"), f"sources[{idx}].published_on"
+                ),
+                retrieved_at_utc=str(item.get("retrieved_at_utc", "")),
+                covered_from=_parse_date_strict(
+                    item.get("covered_from"), f"sources[{idx}].covered_from"
+                ),
+                covered_to=_parse_date_strict(item.get("covered_to"), f"sources[{idx}].covered_to"),
+                exchange_segment=str(item.get("exchange_segment", "")),
+                timezone=str(item.get("timezone", DEFAULT_EXCHANGE_TIMEZONE)),
+                sha256=(str(item["sha256"]).lower() if item.get("sha256") is not None else None),
+                review_status=str(item.get("review_status", "pending_review")),
+                notes=str(item.get("notes", "")),
+            )
+        )
+
+    raw_windows = payload.get("schedule_windows", [])
+    if not isinstance(raw_windows, Sequence) or isinstance(raw_windows, (str, bytes)):
+        raise CalendarError("schedule_windows must be a JSON array.")
+    windows: list[ScheduleWindowRef] = []
+    for idx, item in enumerate(raw_windows):
+        if not isinstance(item, Mapping):
+            raise CalendarError(f"schedule_windows[{idx}] must be a JSON object.")
+        refs = item.get("source_refs", [])
+        if not isinstance(refs, Sequence) or isinstance(refs, (str, bytes)):
+            raise CalendarError(f"schedule_windows[{idx}].source_refs must be a list.")
+        windows.append(
+            ScheduleWindowRef(
+                schedule_id=str(item.get("schedule_id", "")),
+                version=str(item.get("version", "")),
+                effective_from=_parse_date_strict(
+                    item.get("effective_from"), f"schedule_windows[{idx}].effective_from"
+                ),
+                effective_to=_parse_optional_date(
+                    item.get("effective_to"), f"schedule_windows[{idx}].effective_to"
+                ),
+                source_refs=tuple(str(r) for r in refs),
+                notes=str(item.get("notes", "")),
+            )
+        )
+
+    raw_rules = payload.get("day_rules", [])
+    if not isinstance(raw_rules, Sequence) or isinstance(raw_rules, (str, bytes)):
+        raise CalendarError("day_rules must be a JSON array.")
+    rules: dict[date, CalendarDayRule] = {}
+    for idx, item in enumerate(raw_rules):
+        if not isinstance(item, Mapping):
+            raise CalendarError(f"day_rules[{idx}] must be a JSON object.")
+        day = _parse_date_strict(item.get("trading_date"), f"day_rules[{idx}].trading_date")
+        if day in rules:
+            raise CalendarError(f"Duplicate day_rules entry for {day.isoformat()}.")
+        refs = item.get("source_refs", [])
+        if not isinstance(refs, Sequence) or isinstance(refs, (str, bytes)):
+            raise CalendarError(f"day_rules[{idx}].source_refs must be a list.")
+        is_verified = item.get("is_verified", False)
+        if not isinstance(is_verified, bool):
+            raise CalendarError(f"day_rules[{idx}].is_verified must be a bool.")
+        rules[day] = CalendarDayRule(
+            trading_date=day,
+            day_type=str(item.get("day_type", "")),
+            reason=str(item.get("reason", "")),
+            source_refs=tuple(str(r) for r in refs),
+            pre_open_start=_parse_optional_time(
+                item.get("pre_open_start"), f"day_rules[{idx}].pre_open_start"
+            ),
+            pre_open_end=_parse_optional_time(
+                item.get("pre_open_end"), f"day_rules[{idx}].pre_open_end"
+            ),
+            continuous_start=_parse_optional_time(
+                item.get("continuous_start"), f"day_rules[{idx}].continuous_start"
+            ),
+            continuous_end=_parse_optional_time(
+                item.get("continuous_end"), f"day_rules[{idx}].continuous_end"
+            ),
+            cas_continuous_start=_parse_optional_time(
+                item.get("cas_continuous_start"), f"day_rules[{idx}].cas_continuous_start"
+            ),
+            cas_continuous_end=_parse_optional_time(
+                item.get("cas_continuous_end"), f"day_rules[{idx}].cas_continuous_end"
+            ),
+            closing_auction_start=_parse_optional_time(
+                item.get("closing_auction_start"), f"day_rules[{idx}].closing_auction_start"
+            ),
+            closing_auction_end=_parse_optional_time(
+                item.get("closing_auction_end"), f"day_rules[{idx}].closing_auction_end"
+            ),
+            closing_auction_wall_window=(
+                str(item["closing_auction_wall_window"])
+                if item.get("closing_auction_wall_window") is not None
+                else None
+            ),
+            expected_schedule_id=(
+                str(item["expected_schedule_id"])
+                if item.get("expected_schedule_id") is not None
+                else None
+            ),
+            is_verified=is_verified,
+            notes=str(item.get("notes", "")),
+        )
+
+    raw_weekend = payload.get("weekend_holidays", [])
+    weekend_holidays: list[tuple[date, str]] = []
+    if isinstance(raw_weekend, Sequence) and not isinstance(raw_weekend, (str, bytes)):
+        for idx, item in enumerate(raw_weekend):
+            if not isinstance(item, Mapping):
+                raise CalendarError(f"weekend_holidays[{idx}] must be an object.")
+            weekend_holidays.append(
+                (
+                    _parse_date_strict(item.get("date"), f"weekend_holidays[{idx}].date"),
+                    str(item.get("description", "")),
+                )
+            )
+
+    raw_pending = payload.get("pending_dates", [])
+    if not isinstance(raw_pending, Sequence) or isinstance(raw_pending, (str, bytes)):
+        raise CalendarError("pending_dates must be a JSON array.")
+    pending_dates = frozenset(
+        _parse_date_strict(item, f"pending_dates[{idx}]") for idx, item in enumerate(raw_pending)
+    )
+
+    complete = payload.get("calendar_complete", False)
+    if not isinstance(complete, bool):
+        raise CalendarError("calendar_complete must be an actual bool.")
+
+    return TradingCalendarSnapshot(
+        exchange=str(payload.get("exchange", "")),
+        segment=str(payload.get("segment", "")),
+        calendar_version=str(payload.get("calendar_version", "")),
+        snapshot_id=str(payload.get("snapshot_id", "")),
+        coverage_start=_parse_date_strict(payload.get("coverage_start"), "coverage_start"),
+        coverage_end=_parse_date_strict(payload.get("coverage_end"), "coverage_end"),
+        timezone=str(payload.get("timezone", "")),
+        sources=tuple(sources),
+        day_rules=rules,
+        schedule_windows=tuple(windows),
+        weekend_holidays=tuple(weekend_holidays),
+        pending_dates=pending_dates,
+        calendar_complete=complete,
+        review_status=str(payload.get("review_status", "partial")),
+        supersedes_version=(
+            str(payload["supersedes_version"])
+            if payload.get("supersedes_version") is not None
+            else None
+        ),
+        change_record=str(payload.get("change_record", "")),
+        schema_version=str(payload.get("schema_version", CALENDAR_SCHEMA_VERSION)),
+    )
+
+
+def load_exchange_calendar_json(path: Path) -> ExchangeCalendar:
+    """Load either a legacy flat calendar JSON or a versioned ``TradingCalendarSnapshot``."""
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise CalendarError(f"Unable to read calendar file {path.name}: {exc}") from exc
+    if not isinstance(payload, Mapping):
+        raise CalendarError("Calendar JSON root must be an object.")
+    if "day_rules" in payload or "calendar_version" in payload:
+        return load_calendar_snapshot(path).to_exchange_calendar()
+
+    complete = payload.get("calendar_complete", False)
+    if not isinstance(complete, bool):
+        raise CalendarError("calendar_complete must be an actual bool.")
+    try:
+        holidays = frozenset(date.fromisoformat(item) for item in payload.get("holidays", []))
+        known_raw = payload.get("known_trading_dates")
+        known = (
+            None if known_raw is None else frozenset(date.fromisoformat(item) for item in known_raw)
+        )
+        specials_raw = payload.get("special_sessions", {})
+        if not isinstance(specials_raw, Mapping):
+            raise CalendarError("special_sessions must be an object mapping date to [start, end].")
+        specials: dict[date, tuple[time, time]] = {}
+        for day, bounds in specials_raw.items():
+            if not isinstance(bounds, list) or len(bounds) != 2:
+                raise CalendarError(f"special_sessions[{day}] must contain exactly [start, end].")
+            specials[date.fromisoformat(day)] = (
+                time.fromisoformat(bounds[0]),
+                time.fromisoformat(bounds[1]),
+            )
+    except (TypeError, ValueError) as exc:
+        raise CalendarError(f"Invalid calendar fields: {exc}") from exc
+    return ExchangeCalendar(
+        holidays=holidays,
+        known_trading_dates=known,
+        special_sessions=specials,
+        calendar_complete=complete,
+    )

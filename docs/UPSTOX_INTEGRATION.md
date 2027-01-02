@@ -90,9 +90,14 @@ Index mapping: `0=timestamp (ISO 8601)`, `1=open`, `2=high`, `3=low`, `4=close`,
 | `5xx` / transport error | Exponential backoff (`backoff_base * 2**attempt`) | Bounded (`max_retries=3`) |
 | Other `4xx` | Extract safe `errors[].errorCode` / `message` (redacted), raise `ProviderContractError` | `0` |
 
-## Corporate-Action Adjustment Status
+## Corporate-Action Adjustment Status & Primary-Source Audit Gaps
 
-**Status: `unconfirmed`.** Phase 1 has not empirically verified `/v3/historical-candle` adjustments against known split/bonus ex-dates. Every manifest records `corporate_action_adjustment_status: "unconfirmed"`.
+**Status: `unconfirmed`.** Direct inspection of official Upstox HTML docs on `2027-01-01T17:16:27Z` (see [SOURCE_EVIDENCE_REGISTER.md](SOURCE_EVIDENCE_REGISTER.md)) confirmed:
+
+- **`/v3/historical-candle` (`d4011e3af89f...`):** Explicitly documents `to_date` as **inclusive**, `candle[0]` as **bar start time**, `1 month` max range for 1–15m intervals, Jan 2022+ availability, and `50/s`, `500/min`, `2,000/30 min` rate limits. It contains **zero** mentions of `corporate`, `adjust`, `dividend`, `bonus`, `revise`, `republish`, `ascending`, `descending`, `omit`, `missing`, `empty`, `zero`, or `pagination`.
+- **`/v2/fundamentals/:isin/corporate-actions` (`e782f95109a9...`):** Returns event metadata only (`name`, `expiry_date`, `amount`, `ratio`, `event_details`); contains **zero** mentions of historical-candle adjustment factors or policies.
+- **BOD `tick_size` (`901dee4f61ef...`):** Described only as *"The minimum price movement of the equity"* with example `5.0` (matching local `NSE_2026-12-31.json.gz` values `1.0`–`500.0`, e.g., `RELIANCE=10.0`, `HDFCBANK=5.0`). No unit (`rupees`/`paise`) is stated, so `tick_size_unit_status` remains `"unconfirmed"` and implicit unit conversion/rounding is refused.
+- Every raw manifest continues to record `corporate_action_adjustment_status: "unconfirmed"`.
 
 ## Local Smoke Test (Never Run in CI)
 

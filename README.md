@@ -56,14 +56,28 @@ uv run --no-sync python scripts/fetch_sample_history.py \
 uv run --no-sync python scripts/normalize_canonical.py \
   --manifest data/manifests/historical_upstox_NSE_EQ_INE002A01018_5m_2026-12-01_2026-12-10.json \
   --data-dir data --dry-run
+
+# 4. Offline chunked backfill plan preview (zero network calls, zero token needed)
+uv run --no-sync python scripts/backfill_history.py \
+  --instrument-key NSE_EQ|INE002A01018 --from-date 2026-10-01 --to-date 2026-12-31 --dry-run
+
+# 5. Offline completeness evaluation against a versioned calendar snapshot (JSON + CSV)
+uv run --no-sync python scripts/report_completeness.py \
+  --instrument-key NSE_EQ|INE002A01018 --from-date 2027-10-28 --to-date 2027-10-30 \
+  --db-path data/canonical/fuzzy_journey.sqlite3 \
+  --calendar-snapshot configs/calendars/nse_eq_calendar_2027_v1_partial.json \
+  --output-json data/manifests/completeness_sample.json \
+  --output-csv data/manifests/completeness_sample.csv
 ```
 
 See:
 - [docs/SETUP.md](docs/SETUP.md) — Linux setup, `.env` auto-loading, token export, smoke test
 - [docs/UPSTOX_INTEGRATION.md](docs/UPSTOX_INTEGRATION.md) — pinned Upstox V3 contract, Analytics Token, `Retry-After` policy
-- [docs/DATA_DICTIONARY.md](docs/DATA_DICTIONARY.md) — Phase 1 raw & Phase 2 canonical/quarantine/manifest schemas
+- [docs/SOURCE_EVIDENCE_REGISTER.md](docs/SOURCE_EVIDENCE_REGISTER.md) — primary Upstox & NSE source URLs, SHA-256 digests, documented vs unresolved gaps
+- [docs/DATA_DICTIONARY.md](docs/DATA_DICTIONARY.md) — Phase 1 raw, Phase 2 canonical, backfill, completeness, calendar, and corporate-action schemas
 - [docs/DECISIONS/0001-phase-2-canonical-storage-sqlite.md](docs/DECISIONS/0001-phase-2-canonical-storage-sqlite.md) — SQLite storage ADR
-- [docs/FEATURE_ENGINE.md](docs/FEATURE_ENGINE.md) — Phase 3 pure-Python causal feature formulas, warm-up, VWAP proxy limit, and no-lookahead guarantees
+- [docs/DECISIONS/0002-manifest-authenticity-and-data-truth-controls.md](docs/DECISIONS/0002-manifest-authenticity-and-data-truth-controls.md) — manifest authenticity threat model ADR
+- [docs/FEATURE_ENGINE.md](docs/FEATURE_ENGINE.md) — Phase 3 pure-Python causal feature formulas (`v1.4`), price-basis gate, warm-up, and no-lookahead guarantees
 - [docs/DATA_LICENSE_AND_PROVENANCE.md](docs/DATA_LICENSE_AND_PROVENANCE.md) — Upstox private-use-only constraint and redistribution ban
 - [docs/LIMITATIONS.md](docs/LIMITATIONS.md) — current boundaries and deferred Phase 4–8 scope
 

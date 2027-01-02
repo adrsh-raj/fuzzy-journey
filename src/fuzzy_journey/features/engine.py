@@ -19,6 +19,11 @@ from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from fuzzy_journey.data.canonical.models import CanonicalCandle
+from fuzzy_journey.data.corporate_actions.models import (
+    AdjustmentPolicyError,
+    PriceBasis,
+    resolve_price_basis,
+)
 from fuzzy_journey.data.validation.candles import DEFAULT_EXCHANGE_TIMEZONE
 from fuzzy_journey.data.validation.schedules import SessionSchedule
 from fuzzy_journey.features.config import (
@@ -159,7 +164,7 @@ def _validate_candle(
     candle: object,
     index: int,
     session_context: SessionContext | None,
-) -> tuple[CanonicalCandle, datetime, datetime, datetime, SessionSchedule]:
+) -> tuple[CanonicalCandle, datetime, datetime, datetime, SessionSchedule, PriceBasis]:
     if not isinstance(candle, CanonicalCandle):
         raise FeatureInputError(
             f"Record {index}: expected CanonicalCandle, got {type(candle).__name__}."
@@ -284,7 +289,21 @@ def _validate_candle(
             f"(got {candle.open_interest!r})."
         )
 
-    return candle, bar_start, bar_end, ist_start, schedule
+    try:
+        resolved_basis = resolve_price_basis(candle.corporate_action_adjustment_status)
+    except AdjustmentPolicyError as exc:
+        raise FeatureInputError(f"Record {index}: {exc}") from exc
+    if (
+        session_context is not None
+        and session_context.allowed_price_bases is not None
+        and resolved_basis.value not in session_context.allowed_price_bases
+    ):
+        raise FeatureInputError(
+            f"Record {index}: price_basis {resolved_basis.value!r} is not permitted by "
+            f"SessionContext.allowed_price_bases={sorted(session_context.allowed_price_bases)!r}."
+        )
+
+    return candle, bar_start, bar_end, ist_start, schedule, resolved_basis
 
 
 def _compute_ema_alignment(
@@ -366,6 +385,7 @@ class FeatureEngine:
         self._provider: str | None = None
         self._normalization_version: str | None = None
         self._corporate_action_status: str | None = None
+        self._price_basis: str | None = None
         self._series_id: str | None = None
         self._series_start_utc: str | None = None
         self._vwap_session_start_utc: str | None = None
@@ -407,7 +427,7 @@ class FeatureEngine:
     def step(self, candle: CanonicalCandle) -> FeatureRecord:
         """Validate and atomically advance the engine by one completed continuous candle."""
         index = self._count
-        validated, bar_start, bar_end, ist_start, schedule = _validate_candle(
+        validated, bar_start, bar_end, ist_start, schedule, resolved_basis = _validate_candle(
             candle,
             index,
             self._session_context,
@@ -419,6 +439,7 @@ class FeatureEngine:
             next_provider = validated.provider
             next_normalization_version = validated.normalization_version
             next_corporate_action_status = validated.corporate_action_adjustment_status
+            next_price_basis = resolved_basis.value
             next_series_id = (
                 f"{validated.instrument_key}:{validated.interval}:"
                 f"{validated.normalization_version}:{validated.corporate_action_adjustment_status}"
@@ -447,6 +468,11 @@ class FeatureEngine:
                     f"{validated.corporate_action_adjustment_status!r}; "
                     f"expected {self._corporate_action_status!r}."
                 )
+            if resolved_basis.value != self._price_basis:
+                raise FeatureInputError(
+                    f"Record {index}: mixed price_basis {resolved_basis.value!r}; "
+                    f"expected {self._price_basis!r}."
+                )
             next_instrument_key = self._instrument_key
             next_provider = self._provider or validated.provider
             next_normalization_version = (
@@ -455,8 +481,30 @@ class FeatureEngine:
             next_corporate_action_status = (
                 self._corporate_action_status or validated.corporate_action_adjustment_status
             )
+            next_price_basis = self._price_basis or resolved_basis.value
             next_series_id = self._series_id or ""
             next_series_start_utc = self._series_start_utc or bar_start.isoformat()
+
+        if (
+            self._prev_local_date is not None
+            and self._session_context is not None
+            and self._session_context.block_unhandled_corporate_actions
+            and self._session_context.corporate_action_ex_dates
+            and resolved_basis in {PriceBasis.RAW_UNADJUSTED, PriceBasis.UNCONFIRMED}
+        ):
+            prev_date_obj = date.fromisoformat(self._prev_local_date)
+            cur_date_obj = ist_start.date()
+            crossed = sorted(
+                d.isoformat()
+                for d in self._session_context.corporate_action_ex_dates
+                if prev_date_obj < d <= cur_date_obj
+            )
+            if crossed:
+                raise FeatureInputError(
+                    f"Record {index}: unhandled corporate-action ex-date(s) {crossed} crossed "
+                    f"between {self._prev_local_date} and {cur_date_obj.isoformat()} on "
+                    f"price_basis={resolved_basis.value!r}."
+                )
 
         if self._prev_bar_start is not None:
             if bar_start == self._prev_bar_start:
@@ -585,7 +633,7 @@ class FeatureEngine:
         )
 
         record_warnings: list[str] = []
-        if validated.corporate_action_adjustment_status == "unconfirmed":
+        if resolved_basis == PriceBasis.UNCONFIRMED:
             record_warnings.append(CORPORATE_ACTION_WARNING)
         if preceding_intraday_gap:
             record_warnings.append(INTRADAY_GAP_WARNING)
@@ -658,6 +706,7 @@ class FeatureEngine:
             ema_by_period=ema_by_period,
             pct_returns=pct_returns,
             log_returns=log_returns,
+            price_basis=next_price_basis,
         )
 
         # Stage next tracking containers completely before commit (R5).
@@ -689,6 +738,7 @@ class FeatureEngine:
         self._provider = next_provider
         self._normalization_version = next_normalization_version
         self._corporate_action_status = next_corporate_action_status
+        self._price_basis = next_price_basis
         self._series_id = next_series_id
         self._series_start_utc = next_series_start_utc
         self._vwap_session_start_utc = next_vwap_start
@@ -714,7 +764,7 @@ class FeatureEngine:
             _EXCHANGE_TZ,
         )
         batch_warnings: list[str] = [SESSION_VWAP_PROXY_WARNING]
-        if self._corporate_action_status == "unconfirmed":
+        if self._price_basis == PriceBasis.UNCONFIRMED.value:
             batch_warnings.append(CORPORATE_ACTION_WARNING)
         if self._intraday_gaps:
             batch_warnings.append(INTRADAY_GAP_WARNING)
@@ -753,6 +803,7 @@ class FeatureEngine:
             session_completeness=completeness,
             config=self._config,
             warnings=tuple(batch_warnings),
+            price_basis=self._price_basis,
         )
 
 

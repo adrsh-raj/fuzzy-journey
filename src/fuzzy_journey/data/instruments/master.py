@@ -191,10 +191,28 @@ def parse_instrument_master(
                 downloaded_at=downloaded_at,
                 cas_eligible=cas_eligible,
                 cas_eligible_status=cas_eligible_status,
+                tick_size_unit_status="unconfirmed",
             )
         )
 
     return tuple(filtered), len(decoded)
+
+
+def require_verified_tick_size_unit(record: InstrumentRecord) -> float:
+    """Return ``tick_size`` only when its unit semantics are explicitly verified.
+
+    Refuses implicit unit conversion or price rounding while Upstox's official
+    instrument documentation omits whether ``tick_size`` is in rupees or paise.
+    """
+    if record.tick_size is None or not math.isfinite(record.tick_size) or record.tick_size <= 0.0:
+        raise ValueError(f"Instrument '{record.instrument_key}' lacks a finite positive tick_size.")
+    if record.tick_size_unit_status != "verified":
+        raise ValueError(
+            f"Instrument '{record.instrument_key}' tick_size={record.tick_size!r} has "
+            f"unit status {record.tick_size_unit_status!r}; unit interpretation (rupees vs "
+            "paise) is unconfirmed. Refusing implicit conversion or price rounding."
+        )
+    return record.tick_size
 
 
 def load_watchlist(path: Path) -> tuple[str, ...]:
