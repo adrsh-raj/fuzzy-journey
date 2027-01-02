@@ -580,7 +580,10 @@ def evaluate_completeness(
                 + len(valid_cas_by_date.get(day, set()))
                 + len(unclassified_extended_by_date.get(day, set()))
             )
-            if resolved.day_type == CalendarDayType.PENDING_SESSION.value:
+            if (
+                resolved.day_type == CalendarDayType.PENDING_SESSION.value
+                or not resolved.is_verified
+            ):
                 unassessed_days.append(day)
                 day_reasons.append(MissingBarReason.SPECIAL_SESSION_RULE.value)
                 reason_counts[MissingBarReason.SPECIAL_SESSION_RULE.value] += 1
@@ -589,7 +592,7 @@ def evaluate_completeness(
                 day_reasons.append(MissingBarReason.EXCHANGE_CLOSED.value)
                 reason_counts[MissingBarReason.EXCHANGE_CLOSED.value] += 1
                 status = "CLOSED"
-            if closed_observations:
+            if closed_observations and resolved.is_verified:
                 total_unexpected_observations += closed_observations
                 day_reasons.append(MissingBarReason.UNEXPECTED_CANONICAL_BAR.value)
                 reason_counts[MissingBarReason.UNEXPECTED_CANONICAL_BAR.value] += (
@@ -621,6 +624,41 @@ def evaluate_completeness(
                     primary_reason_codes=tuple(day_reasons),
                     missing_timestamps_ist=(),
                     session_status=status,
+                )
+            )
+            continue
+
+        if not resolved.is_verified:
+            unassessed_days.append(day)
+            day_reasons.append(MissingBarReason.UNKNOWN.value)
+            reason_counts[MissingBarReason.UNKNOWN.value] += 1
+            obs_continuous = len(valid_continuous_by_date.get(day, set()))
+            obs_cas = len(valid_cas_by_date.get(day, set()))
+            session_rows.append(
+                SessionCompletenessRow(
+                    trading_date=day.isoformat(),
+                    day_type=resolved.day_type,
+                    schedule_id=resolved.schedule.schedule_id if resolved.schedule else None,
+                    schedule_verified=False,
+                    cas_eligibility_status=resolved.eligibility_status,
+                    expected_continuous_bars=0,
+                    observed_valid_continuous_bars=obs_continuous,
+                    expected_closing_auction_bars=0,
+                    observed_valid_closing_auction_bars=obs_cas,
+                    missing_closing_auction_bars=0,
+                    unexpected_observation_count=0,
+                    unassessed_cas_observation_count=(
+                        obs_cas + len(unclassified_extended_by_date.get(day, set()))
+                    ),
+                    zero_volume_valid_bars=zero_vol_by_date.get(day, 0),
+                    missing_expected_bars=0,
+                    provider_no_bar_count=0,
+                    quarantined_count=day_quarantined_count,
+                    acquisition_failed_count=1 if chunk_failed else 0,
+                    unknown_gap_count=1,
+                    primary_reason_codes=tuple(day_reasons),
+                    missing_timestamps_ist=(),
+                    session_status="NOT_ASSESSED",
                 )
             )
             continue
