@@ -103,7 +103,9 @@ def build_dataset_snapshot(
             {
                 "bar_end_utc": c.bar_end_utc,
                 "bar_start_utc": c.bar_start_utc,
-                "cas_eligible_status": c.cas_eligible_status,
+                # Current BOD CAS eligibility is retrieval-time metadata; the raw
+                # manifests and observation provenance retain it without making the
+                # selected canonical row depend on delivery order.
                 "close": format(float(c.close), ".17g"),
                 "corporate_action_adjustment_status": c.corporate_action_adjustment_status,
                 "exchange": c.exchange,
@@ -277,8 +279,18 @@ def build_dataset_snapshot(
                 blocking_reasons.append(
                     f"INSTRUMENT_NOT_COMPLETE:{rep.instrument_key}:{rep.final_status}"
                 )
-    if revisions:
-        blocking_reasons.append(f"OBSERVATION_REVISIONS_PRESENT({len(revisions)})")
+    # Old PR #8 replay runs recorded current-BOD CAS eligibility changes as
+    # observation revisions. Preserve and hash every revision, but do not treat
+    # this retrieval-time metadata as a changed market observation. Any other
+    # changed canonical field remains a blocking revision requiring adjudication.
+    metadata_only_revision_count = sum(
+        1 for revision in revisions if set(revision.changed_fields) == {"cas_eligible_status"}
+    )
+    material_revision_count = len(revisions) - metadata_only_revision_count
+    if material_revision_count:
+        blocking_reasons.append(
+            f"OBSERVATION_REVISIONS_REQUIRE_REVIEW({material_revision_count})"
+        )
     if any(
         ch.status in {"FAILED_RETRYABLE", "FAILED_PERMANENT", "PENDING"} for ch in backfill_chunks
     ):
@@ -307,6 +319,8 @@ def build_dataset_snapshot(
         "manifest_semantic_sha256s": sorted_manifest_shas,
         "normalization_version": normalization_version,
         "observation_revisions_count": len(rev_rows),
+        "observation_metadata_revisions_count": metadata_only_revision_count,
+        "observation_material_revisions_count": material_revision_count,
         "observation_revisions_sha256": _canonical_json_sha256(rev_rows),
         "per_instrument_completeness": report_summaries,
         "provider": provider,
