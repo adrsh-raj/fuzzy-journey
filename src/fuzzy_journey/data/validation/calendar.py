@@ -21,7 +21,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 from enum import StrEnum
 from pathlib import Path
@@ -318,12 +318,35 @@ class ScheduleWindowRef:
     effective_to: date | None
     source_refs: tuple[str, ...] = ()
     notes: str = ""
+    continuous_start: time | None = None
+    continuous_end: time | None = None
+    cas_continuous_start: time | None = None
+    cas_continuous_end: time | None = None
+    closing_auction_start: time | None = None
+    closing_auction_end: time | None = None
+    closing_auction_wall_window: str | None = None
+    is_verified: bool = True
 
     def __post_init__(self) -> None:
         if not self.schedule_id.strip() or not self.version.strip():
             raise CalendarError("ScheduleWindowRef requires non-empty schedule_id and version.")
         if self.effective_to is not None and self.effective_to < self.effective_from:
             raise CalendarError("ScheduleWindowRef.effective_to precedes effective_from.")
+        if not isinstance(self.is_verified, bool):
+            raise CalendarError("ScheduleWindowRef.is_verified must be a bool.")
+        _validate_pair(
+            self.continuous_start, self.continuous_end, label="schedule_window_continuous"
+        )
+        _validate_pair(
+            self.cas_continuous_start,
+            self.cas_continuous_end,
+            label="schedule_window_cas_continuous",
+        )
+        _validate_pair(
+            self.closing_auction_start,
+            self.closing_auction_end,
+            label="schedule_window_closing_auction",
+        )
         object.__setattr__(self, "source_refs", tuple(self.source_refs))
         if len(set(self.source_refs)) != len(self.source_refs):
             raise CalendarError("ScheduleWindowRef.source_refs contains duplicate source IDs.")
@@ -337,6 +360,22 @@ class ScheduleWindowRef:
             "effective_to": self.effective_to.isoformat() if self.effective_to else None,
             "source_refs": list(self.source_refs),
             "notes": self.notes,
+            "continuous_start": self.continuous_start.isoformat() if self.continuous_start else None,
+            "continuous_end": self.continuous_end.isoformat() if self.continuous_end else None,
+            "cas_continuous_start": (
+                self.cas_continuous_start.isoformat() if self.cas_continuous_start else None
+            ),
+            "cas_continuous_end": (
+                self.cas_continuous_end.isoformat() if self.cas_continuous_end else None
+            ),
+            "closing_auction_start": (
+                self.closing_auction_start.isoformat() if self.closing_auction_start else None
+            ),
+            "closing_auction_end": (
+                self.closing_auction_end.isoformat() if self.closing_auction_end else None
+            ),
+            "closing_auction_wall_window": self.closing_auction_wall_window,
+            "is_verified": self.is_verified,
         }
 
 
@@ -552,7 +591,33 @@ class TradingCalendarSnapshot:
                     raise CalendarError(
                         f"Schedule window {window.schedule_id!r} requires source references."
                     )
+                if (
+                    window.continuous_start is None
+                    or window.continuous_end is None
+                ):
+                    raise CalendarError(
+                        f"Schedule window {window.schedule_id!r} requires explicit continuous bounds."
+                    )
                 window_end = window.effective_to or self.coverage_end
+                verified_window_sources = [
+                    src
+                    for src in sources_tuple
+                    if src.source_id in window.source_refs
+                    and src.review_status == "verified"
+                    and src.sha256 is not None
+                    and src.covered_from <= window.effective_from
+                    and src.covered_to >= window_end
+                    and src.exchange_segment in {self.segment, "Capital Market", "NSE_EQ"}
+                ]
+                if window.is_verified and not verified_window_sources:
+                    raise CalendarError(
+                        f"Schedule window {window.schedule_id!r} lacks full-period verified source coverage."
+                    )
+                if not window.is_verified:
+                    raise CalendarError(
+                        f"calendar_complete=True is forbidden with unverified schedule window "
+                        f"{window.schedule_id!r}."
+                    )
                 schedule_cursor = window_end + timedelta(days=1)
             if schedule_cursor <= self.coverage_end:
                 raise CalendarError(
@@ -785,46 +850,117 @@ class TradingCalendarSnapshot:
                 closing_auction_slots_ist=(),
                 source_refs=(),
             )
-        resolved = resolve_session_schedule(
-            trading_date,
-            cas_eligible=cas_eligible,
-            cas_eligible_as_of_date=cas_eligible_as_of_date,
-            historical_cas_eligibility_confirmed=historical_cas_eligibility_confirmed,
-        )
-        schedule = resolved.schedule
-        source_refs = tuple(s.source_id for s in self.sources)
-        if matching_windows:
-            window = matching_windows[0]
-            schedule = replace(
-                schedule,
-                schedule_id=window.schedule_id,
-                version=window.version,
-                effective_from=window.effective_from,
-                effective_to=window.effective_to,
-                source="; ".join(window.source_refs),
+
+        if not matching_windows or matching_windows[0].continuous_start is None:
+            # Legacy/partial snapshots may still be displayed for diagnostics, but
+            # this fallback is never eligible for a COMPLETE calendar claim.
+            resolved = resolve_session_schedule(
+                trading_date,
+                cas_eligible=cas_eligible,
+                cas_eligible_as_of_date=cas_eligible_as_of_date,
+                historical_cas_eligibility_confirmed=historical_cas_eligibility_confirmed,
             )
-            source_refs = window.source_refs
+            return ResolvedCalendarDay(
+                trading_date=trading_date,
+                day_type=CalendarDayType.REGULAR_TRADING_DAY.value,
+                is_trading_day=True,
+                is_verified=False,
+                reason="Fallback built-in session schedule; no explicit versioned window.",
+                schedule=resolved.schedule,
+                eligibility_status=resolved.eligibility_status,
+                continuous_slots_ist=_enumerate_slots(
+                    trading_date,
+                    resolved.schedule.continuous_start,
+                    resolved.schedule.continuous_end,
+                    tz,
+                ),
+                closing_auction_slots_ist=_enumerate_slots(
+                    trading_date,
+                    resolved.schedule.closing_auction_start,
+                    resolved.schedule.closing_auction_end,
+                    tz,
+                ),
+                source_refs=tuple(s.source_id for s in self.sources),
+            )
+
+        window = matching_windows[0]
+        cont_start = window.continuous_start
+        cont_end = window.continuous_end
+        cas_start: time | None = None
+        cas_end: time | None = None
+        eligibility_status: str
+        cas_applicability: str
+
+        if trading_date < CAS_INITIAL_EFFECTIVE_DATE:
+            eligibility_status = "NOT_APPLICABLE"
+            cas_applicability = "pre_cas"
+        elif (
+            window.cas_continuous_start is not None
+            and window.cas_continuous_end is not None
+        ):
+            date_confirmed = cas_eligible is not None and (
+                historical_cas_eligibility_confirmed
+                or (
+                    cas_eligible_as_of_date is not None
+                    and cas_eligible_as_of_date == trading_date
+                )
+            )
+            if not date_confirmed:
+                cont_start = max(cont_start, window.cas_continuous_start)
+                cont_end = min(cont_end, window.cas_continuous_end)
+                eligibility_status = "NOT_ASSESSED"
+                cas_applicability = "unconfirmed"
+            elif cas_eligible:
+                cont_start = window.cas_continuous_start
+                cont_end = window.cas_continuous_end
+                cas_start = window.closing_auction_start
+                cas_end = window.closing_auction_end
+                eligibility_status = "CONFIRMED_ELIGIBLE"
+                cas_applicability = "cas_eligible"
+            else:
+                eligibility_status = "CONFIRMED_NOT_ELIGIBLE"
+                cas_applicability = "non_cas"
+        else:
+            date_confirmed = cas_eligible is not None and (
+                historical_cas_eligibility_confirmed
+                or (
+                    cas_eligible_as_of_date is not None
+                    and cas_eligible_as_of_date == trading_date
+                )
+            )
+            if date_confirmed and not cas_eligible:
+                eligibility_status = "CONFIRMED_NOT_ELIGIBLE"
+                cas_applicability = "non_cas"
+            else:
+                eligibility_status = "NOT_ASSESSED"
+                cas_applicability = "unconfirmed"
+
+        schedule = SessionSchedule(
+            schedule_id=window.schedule_id,
+            version=window.version,
+            effective_from=window.effective_from,
+            effective_to=window.effective_to,
+            source="; ".join(window.source_refs),
+            cas_applicability=cas_applicability,
+            continuous_start=cont_start,
+            continuous_end=cont_end,
+            closing_auction_start=cas_start,
+            closing_auction_end=cas_end,
+            closing_auction_wall_window=(
+                window.closing_auction_wall_window if cas_start is not None else None
+            ),
+        )
         return ResolvedCalendarDay(
             trading_date=trading_date,
             day_type=CalendarDayType.REGULAR_TRADING_DAY.value,
             is_trading_day=True,
-            is_verified=self.calendar_complete and bool(matching_windows),
-            reason="Standard weekday session under effective versioned schedule window.",
+            is_verified=window.is_verified,
+            reason="Regular session resolved from the effective versioned schedule window.",
             schedule=schedule,
-            eligibility_status=resolved.eligibility_status,
-            continuous_slots_ist=_enumerate_slots(
-                trading_date,
-                resolved.schedule.continuous_start,
-                resolved.schedule.continuous_end,
-                tz,
-            ),
-            closing_auction_slots_ist=_enumerate_slots(
-                trading_date,
-                resolved.schedule.closing_auction_start,
-                resolved.schedule.closing_auction_end,
-                tz,
-            ),
-            source_refs=source_refs,
+            eligibility_status=eligibility_status,
+            continuous_slots_ist=_enumerate_slots(trading_date, cont_start, cont_end, tz),
+            closing_auction_slots_ist=_enumerate_slots(trading_date, cas_start, cas_end, tz),
+            source_refs=window.source_refs,
         )
 
     def to_exchange_calendar(self) -> ExchangeCalendar:
@@ -946,6 +1082,34 @@ def load_calendar_snapshot(path: Path) -> TradingCalendarSnapshot:
                 ),
                 source_refs=tuple(str(r) for r in refs),
                 notes=str(item.get("notes", "")),
+                continuous_start=_parse_optional_time(
+                    item.get("continuous_start"), f"schedule_windows[{idx}].continuous_start"
+                ),
+                continuous_end=_parse_optional_time(
+                    item.get("continuous_end"), f"schedule_windows[{idx}].continuous_end"
+                ),
+                cas_continuous_start=_parse_optional_time(
+                    item.get("cas_continuous_start"),
+                    f"schedule_windows[{idx}].cas_continuous_start",
+                ),
+                cas_continuous_end=_parse_optional_time(
+                    item.get("cas_continuous_end"),
+                    f"schedule_windows[{idx}].cas_continuous_end",
+                ),
+                closing_auction_start=_parse_optional_time(
+                    item.get("closing_auction_start"),
+                    f"schedule_windows[{idx}].closing_auction_start",
+                ),
+                closing_auction_end=_parse_optional_time(
+                    item.get("closing_auction_end"),
+                    f"schedule_windows[{idx}].closing_auction_end",
+                ),
+                closing_auction_wall_window=(
+                    str(item["closing_auction_wall_window"])
+                    if item.get("closing_auction_wall_window") is not None
+                    else None
+                ),
+                is_verified=item.get("is_verified", False),
             )
         )
 
