@@ -1070,6 +1070,9 @@ def load_calendar_snapshot(path: Path) -> TradingCalendarSnapshot:
         refs = item.get("source_refs", [])
         if not isinstance(refs, Sequence) or isinstance(refs, (str, bytes)):
             raise CalendarError(f"schedule_windows[{idx}].source_refs must be a list.")
+        window_verified = item.get("is_verified", False)
+        if not isinstance(window_verified, bool):
+            raise CalendarError(f"schedule_windows[{idx}].is_verified must be a bool.")
         windows.append(
             ScheduleWindowRef(
                 schedule_id=str(item.get("schedule_id", "")),
@@ -1109,7 +1112,7 @@ def load_calendar_snapshot(path: Path) -> TradingCalendarSnapshot:
                     if item.get("closing_auction_wall_window") is not None
                     else None
                 ),
-                is_verified=item.get("is_verified", False),
+                is_verified=window_verified,
             )
         )
 
