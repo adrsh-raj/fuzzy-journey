@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+from dataclasses import replace
 from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -760,3 +761,102 @@ def test_completeness_cli_loads_lifecycle_and_writes_csv_without_json(
     assert payload["lifecycle_verified"] is True
     assert (csv_path).is_file()
     assert "trading_date,day_type" in csv_path.read_text(encoding="utf-8")
+
+
+@pytest.mark.unit
+def test_completeness_accounts_for_closing_auction_bars_separately() -> None:
+    trading_day = date(2026, 11, 8)
+    src = CalendarSourceRef(
+        source_id="synth_muhurat",
+        source_url="https://example.invalid/synthetic-muhurat",
+        title="Synthetic Muhurat schedule (NOT official NSE data)",
+        circular_ref="SYNTH/MUHURAT/01",
+        published_on=date(2026, 1, 1),
+        retrieved_at_utc="2027-01-01T00:00:00+00:00",
+        covered_from=trading_day,
+        covered_to=trading_day,
+        exchange_segment="Capital Market",
+        timezone="Asia/Kolkata",
+        sha256=SYNTH_SHA,
+        review_status="verified",
+    )
+    snapshot = TradingCalendarSnapshot(
+        exchange="NSE",
+        segment="NSE_EQ",
+        calendar_version="synth_muhurat_v1",
+        snapshot_id="synth_muhurat_v1",
+        coverage_start=trading_day,
+        coverage_end=trading_day,
+        timezone="Asia/Kolkata",
+        sources=(src,),
+        schedule_windows=(
+            ScheduleWindowRef(
+                schedule_id="synth_regular_muhurat",
+                version="2.0",
+                effective_from=trading_day,
+                effective_to=trading_day,
+                source_refs=("synth_muhurat",),
+                continuous_start=time(14, 20),
+                continuous_end=time(15, 25),
+                cas_continuous_start=time(14, 20),
+                cas_continuous_end=time(15, 10),
+                closing_auction_start=time(15, 15),
+                closing_auction_end=time(15, 30),
+                closing_auction_wall_window="15:15-15:35 IST",
+            ),
+        ),
+        day_rules={
+            trading_day: CalendarDayRule(
+                trading_date=trading_day,
+                day_type=CalendarDayType.MUHURAT_SESSION.value,
+                reason="Synthetic Muhurat schedule test",
+                source_refs=("synth_muhurat",),
+                continuous_start=time(14, 20),
+                continuous_end=time(15, 25),
+                cas_continuous_start=time(14, 20),
+                cas_continuous_end=time(15, 10),
+                closing_auction_start=time(15, 15),
+                closing_auction_end=time(15, 30),
+                closing_auction_wall_window="15:15-15:35 IST",
+                expected_schedule_id="synth_muhurat_day",
+                is_verified=True,
+            ),
+        },
+        calendar_complete=True,
+        review_status="verified_complete",
+    )
+    lifecycle = InstrumentLifecycle(
+        instrument_key=RELIANCE.instrument_key,
+        listing_date=date(2000, 1, 1),
+        verified=True,
+        source="SYNTHETIC TEST FIXTURE",
+        source_sha256=SYNTH_SHA,
+        retrieved_at_utc="2027-01-01T00:00:00+00:00",
+    )
+    continuous = _canonical_day(trading_day, start=time(14, 20), end=time(15, 10))
+    cas = [
+        replace(candle, session_class="closing_auction")
+        for candle in _canonical_day(trading_day, start=time(15, 15), end=time(15, 30))
+    ]
+    report = evaluate_completeness(
+        instrument_key=RELIANCE.instrument_key,
+        interval="5m",
+        from_date=trading_day,
+        to_date=trading_day,
+        candles=tuple(continuous + cas),
+        calendar_snapshot=snapshot,
+        lifecycle=lifecycle,
+        cas_eligible=True,
+        cas_eligible_as_of_date=trading_day,
+    )
+    row = report.sessions[0]
+    assert report.final_status == "COMPLETE"
+    assert report.expected_bar_count == 15
+    assert report.observed_valid_bar_count == 15
+    assert report.expected_closing_auction_bar_count == 4
+    assert report.observed_valid_closing_auction_bar_count == 4
+    assert report.missing_closing_auction_bar_count == 0
+    assert row.expected_continuous_bars == 11
+    assert row.expected_closing_auction_bars == 4
+    assert row.missing_closing_auction_bars == 0
+
