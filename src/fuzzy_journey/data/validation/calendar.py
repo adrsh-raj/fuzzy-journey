@@ -360,8 +360,12 @@ class ScheduleWindowRef:
             "effective_to": self.effective_to.isoformat() if self.effective_to else None,
             "source_refs": list(self.source_refs),
             "notes": self.notes,
-            "continuous_start": self.continuous_start.isoformat() if self.continuous_start else None,
-            "continuous_end": self.continuous_end.isoformat() if self.continuous_end else None,
+            "continuous_start": (
+                self.continuous_start.isoformat() if self.continuous_start else None
+            ),
+            "continuous_end": (
+                self.continuous_end.isoformat() if self.continuous_end else None
+            ),
             "cas_continuous_start": (
                 self.cas_continuous_start.isoformat() if self.cas_continuous_start else None
             ),
@@ -473,7 +477,8 @@ class TradingCalendarSnapshot:
             for ref in window.source_refs:
                 if ref not in known_source_ids:
                     raise CalendarError(
-                        f"Schedule window {window.schedule_id!r} references unknown source_id {ref!r}."
+                        f"Schedule window {window.schedule_id!r} references unknown "
+                        f"source_id {ref!r}."
                     )
         ordered_windows = sorted(copied_windows, key=lambda w: w.effective_from)
         previous_end: date | None = None
@@ -506,6 +511,11 @@ class TradingCalendarSnapshot:
                     raise CalendarError(
                         f"day_rules[{day.isoformat()}] references unknown source_id {ref!r}."
                     )
+            if self.calendar_complete and not rule.source_refs:
+                raise CalendarError(
+                    f"calendar_complete=True requires source references for "
+                    f"day rule {day.isoformat()}."
+                )
             copied_rules[day] = rule
         object.__setattr__(self, "day_rules", MappingProxyType(copied_rules))
 
@@ -528,16 +538,19 @@ class TradingCalendarSnapshot:
             if self.pending_dates:
                 pending_list = ", ".join(sorted(d.isoformat() for d in self.pending_dates))
                 raise CalendarError(
-                    f"calendar_complete=True is forbidden while pending_dates exist: {pending_list}."
+                    "calendar_complete=True is forbidden while pending_dates exist: "
+                    f"{pending_list}."
                 )
             for day, rule in copied_rules.items():
                 if rule.day_type == CalendarDayType.PENDING_SESSION.value:
                     raise CalendarError(
-                        f"calendar_complete=True is forbidden with pending_session on {day.isoformat()}."
+                        "calendar_complete=True is forbidden with pending_session on "
+                        f"{day.isoformat()}."
                     )
                 if not rule.is_verified:
                     raise CalendarError(
-                        f"calendar_complete=True is forbidden with unverified rule on {day.isoformat()}."
+                        "calendar_complete=True is forbidden with unverified rule on "
+                        f"{day.isoformat()}."
                     )
 
             # A complete calendar needs evidence covering every claimed date, not
@@ -596,7 +609,8 @@ class TradingCalendarSnapshot:
                     or window.continuous_end is None
                 ):
                     raise CalendarError(
-                        f"Schedule window {window.schedule_id!r} requires explicit continuous bounds."
+                        f"Schedule window {window.schedule_id!r} requires explicit "
+                        "continuous bounds."
                     )
                 window_end = window.effective_to or self.coverage_end
                 verified_window_sources = [
@@ -611,11 +625,12 @@ class TradingCalendarSnapshot:
                 ]
                 if window.is_verified and not verified_window_sources:
                     raise CalendarError(
-                        f"Schedule window {window.schedule_id!r} lacks full-period verified source coverage."
+                        f"Schedule window {window.schedule_id!r} lacks full-period "
+                        "verified source coverage."
                     )
                 if not window.is_verified:
                     raise CalendarError(
-                        f"calendar_complete=True is forbidden with unverified schedule window "
+                        "calendar_complete=True is forbidden with unverified schedule "
                         f"{window.schedule_id!r}."
                     )
                 schedule_cursor = window_end + timedelta(days=1)
