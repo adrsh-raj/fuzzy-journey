@@ -120,6 +120,10 @@ class SessionCompletenessRow:
     cas_eligibility_status: str
     expected_continuous_bars: int
     observed_valid_continuous_bars: int
+    expected_closing_auction_bars: int
+    observed_valid_closing_auction_bars: int
+    missing_closing_auction_bars: int
+    unexpected_observation_count: int
     zero_volume_valid_bars: int
     missing_expected_bars: int
     provider_no_bar_count: int
@@ -139,6 +143,10 @@ class SessionCompletenessRow:
             "cas_eligibility_status": self.cas_eligibility_status,
             "expected_continuous_bars": self.expected_continuous_bars,
             "observed_valid_continuous_bars": self.observed_valid_continuous_bars,
+            "expected_closing_auction_bars": self.expected_closing_auction_bars,
+            "observed_valid_closing_auction_bars": self.observed_valid_closing_auction_bars,
+            "missing_closing_auction_bars": self.missing_closing_auction_bars,
+            "unexpected_observation_count": self.unexpected_observation_count,
             "zero_volume_valid_bars": self.zero_volume_valid_bars,
             "missing_expected_bars": self.missing_expected_bars,
             "provider_no_bar_count": self.provider_no_bar_count,
@@ -171,6 +179,10 @@ class CompletenessReport:
     session_classification_version: str
     expected_bar_count: int
     observed_valid_bar_count: int
+    expected_closing_auction_bar_count: int
+    observed_valid_closing_auction_bar_count: int
+    missing_closing_auction_bar_count: int
+    unexpected_observation_count: int
     missing_expected_bar_count: int
     zero_volume_valid_bar_count: int
     quarantined_record_count: int
@@ -204,6 +216,10 @@ class CompletenessReport:
             "session_classification_version": self.session_classification_version,
             "expected_bar_count": self.expected_bar_count,
             "observed_valid_bar_count": self.observed_valid_bar_count,
+            "expected_closing_auction_bar_count": self.expected_closing_auction_bar_count,
+            "observed_valid_closing_auction_bar_count": self.observed_valid_closing_auction_bar_count,
+            "missing_closing_auction_bar_count": self.missing_closing_auction_bar_count,
+            "unexpected_observation_count": self.unexpected_observation_count,
             "missing_expected_bar_count": self.missing_expected_bar_count,
             "zero_volume_valid_bar_count": self.zero_volume_valid_bar_count,
             "quarantined_record_count": self.quarantined_record_count,
@@ -231,6 +247,10 @@ class CompletenessReport:
             "cas_eligibility_status",
             "expected_continuous_bars",
             "observed_valid_continuous_bars",
+            "expected_closing_auction_bars",
+            "observed_valid_closing_auction_bars",
+            "missing_closing_auction_bars",
+            "unexpected_observation_count",
             "zero_volume_valid_bars",
             "missing_expected_bars",
             "provider_no_bar_count",
@@ -252,6 +272,10 @@ class CompletenessReport:
                     "cas_eligibility_status": row.cas_eligibility_status,
                     "expected_continuous_bars": row.expected_continuous_bars,
                     "observed_valid_continuous_bars": row.observed_valid_continuous_bars,
+                    "expected_closing_auction_bars": row.expected_closing_auction_bars,
+                    "observed_valid_closing_auction_bars": row.observed_valid_closing_auction_bars,
+                    "missing_closing_auction_bars": row.missing_closing_auction_bars,
+                    "unexpected_observation_count": row.unexpected_observation_count,
                     "zero_volume_valid_bars": row.zero_volume_valid_bars,
                     "missing_expected_bars": row.missing_expected_bars,
                     "provider_no_bar_count": row.provider_no_bar_count,
@@ -345,6 +369,9 @@ def evaluate_completeness(
                 zero_vol_by_date[d] += 1
         elif c.session_class == SESSION_CLASS_CLOSING_AUCTION:
             valid_cas_by_date[d].add(ist_dt)
+            valid_bar_starts.append(c.bar_start_utc)
+            if c.volume == 0:
+                zero_vol_by_date[d] += 1
 
     quarantine_by_date: dict[date, dict[str, QuarantineRecord]] = defaultdict(dict)
     unplaced_quarantine = 0
@@ -402,6 +429,10 @@ def evaluate_completeness(
 
     total_expected = 0
     total_observed = 0
+    total_expected_cas = 0
+    total_observed_cas = 0
+    total_missing_cas = 0
+    total_unexpected_observations = 0
     total_missing = 0
     total_zero_vol = 0
     total_quarantined = unplaced_quarantine
@@ -604,6 +635,8 @@ def evaluate_completeness(
             (observed_set - expected_continuous_set)
             | (observed_cas_set - expected_cas_set)
         )
+        unexpected_count = len(unexpected_observations)
+        total_unexpected_observations += unexpected_count
         if unexpected_observations:
             reason_counts[MissingBarReason.UNEXPECTED_CANONICAL_BAR.value] += len(
                 unexpected_observations
@@ -626,12 +659,18 @@ def evaluate_completeness(
             if slot not in observed_cas_set
         ]
         missing_slots = [*missing_continuous_slots, *missing_cas_slots]
-        expected_count = len(expected_slots) + len(resolved.closing_auction_slots_ist)
-        obs_count = len(observed_set & expected_continuous_set) + len(
-            observed_cas_set & expected_cas_set
-        )
+        expected_cas_count = len(expected_cas_set)
+        observed_cas_count = len(observed_cas_set & expected_cas_set)
+        missing_cas_count = len(missing_cas_slots)
+        expected_continuous_count = len(expected_continuous_set)
+        observed_continuous_count = len(observed_set & expected_continuous_set)
+        expected_count = expected_continuous_count + expected_cas_count
+        obs_count = observed_continuous_count + observed_cas_count
         total_expected += expected_count
         total_observed += obs_count
+        total_expected_cas += expected_cas_count
+        total_observed_cas += observed_cas_count
+        total_missing_cas += missing_cas_count
         total_zero_vol += zv
 
         provider_no_bar = 0
@@ -676,8 +715,12 @@ def evaluate_completeness(
                 schedule_id=resolved.schedule.schedule_id if resolved.schedule else None,
                 schedule_verified=resolved.is_verified,
                 cas_eligibility_status=resolved.eligibility_status,
-                expected_continuous_bars=expected_count,
-                observed_valid_continuous_bars=obs_count,
+                expected_continuous_bars=expected_continuous_count,
+                observed_valid_continuous_bars=observed_continuous_count,
+                expected_closing_auction_bars=expected_cas_count,
+                observed_valid_closing_auction_bars=observed_cas_count,
+                missing_closing_auction_bars=missing_cas_count,
+                unexpected_observation_count=unexpected_count,
                 zero_volume_valid_bars=zv,
                 missing_expected_bars=missing_count,
                 provider_no_bar_count=provider_no_bar,
@@ -757,6 +800,10 @@ def evaluate_completeness(
         session_classification_version=SESSION_CLASSIFICATION_VERSION,
         expected_bar_count=total_expected,
         observed_valid_bar_count=total_observed,
+        expected_closing_auction_bar_count=total_expected_cas,
+        observed_valid_closing_auction_bar_count=total_observed_cas,
+        missing_closing_auction_bar_count=total_missing_cas,
+        unexpected_observation_count=total_unexpected_observations,
         missing_expected_bar_count=total_missing,
         zero_volume_valid_bar_count=total_zero_vol,
         quarantined_record_count=total_quarantined,
