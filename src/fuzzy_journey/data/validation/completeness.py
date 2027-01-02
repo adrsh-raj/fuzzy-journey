@@ -44,6 +44,7 @@ from fuzzy_journey.data.validation.candles import DEFAULT_EXCHANGE_TIMEZONE
 from fuzzy_journey.data.validation.schedules import (
     SESSION_CLASS_CLOSING_AUCTION,
     SESSION_CLASS_CONTINUOUS,
+    SESSION_CLASS_UNCLASSIFIED_EXTENDED,
     SESSION_CLASSIFICATION_VERSION,
 )
 
@@ -146,6 +147,7 @@ class SessionCompletenessRow:
             "expected_closing_auction_bars": self.expected_closing_auction_bars,
             "observed_valid_closing_auction_bars": self.observed_valid_closing_auction_bars,
             "missing_closing_auction_bars": self.missing_closing_auction_bars,
+            "unassessed_cas_observation_count": self.unassessed_cas_observation_count,
             "unexpected_observation_count": self.unexpected_observation_count,
             "zero_volume_valid_bars": self.zero_volume_valid_bars,
             "missing_expected_bars": self.missing_expected_bars,
@@ -250,6 +252,7 @@ class CompletenessReport:
             "expected_closing_auction_bars",
             "observed_valid_closing_auction_bars",
             "missing_closing_auction_bars",
+            "unassessed_cas_observation_count",
             "unexpected_observation_count",
             "zero_volume_valid_bars",
             "missing_expected_bars",
@@ -275,6 +278,7 @@ class CompletenessReport:
                     "expected_closing_auction_bars": row.expected_closing_auction_bars,
                     "observed_valid_closing_auction_bars": row.observed_valid_closing_auction_bars,
                     "missing_closing_auction_bars": row.missing_closing_auction_bars,
+                    "unassessed_cas_observation_count": row.unassessed_cas_observation_count,
                     "unexpected_observation_count": row.unexpected_observation_count,
                     "zero_volume_valid_bars": row.zero_volume_valid_bars,
                     "missing_expected_bars": row.missing_expected_bars,
@@ -351,6 +355,7 @@ def evaluate_completeness(
     # Filter candles for this instrument/interval; preserve continuous vs CAS separation.
     valid_continuous_by_date: dict[date, set[datetime]] = defaultdict(set)
     valid_cas_by_date: dict[date, set[datetime]] = defaultdict(set)
+    unclassified_extended_by_date: dict[date, set[datetime]] = defaultdict(set)
     zero_vol_by_date: dict[date, int] = defaultdict(int)
     valid_bar_starts: list[str] = []
     raw_artifact_hashes: set[str] = set(source_raw_artifact_sha256s)
@@ -372,6 +377,8 @@ def evaluate_completeness(
             valid_bar_starts.append(c.bar_start_utc)
             if c.volume == 0:
                 zero_vol_by_date[d] += 1
+        elif c.session_class == SESSION_CLASS_UNCLASSIFIED_EXTENDED:
+            unclassified_extended_by_date[d].add(ist_dt)
 
     quarantine_by_date: dict[date, dict[str, QuarantineRecord]] = defaultdict(dict)
     unplaced_quarantine = 0
@@ -588,6 +595,7 @@ def evaluate_completeness(
             closed_observations = (
                 len(valid_continuous_by_date.get(day, set()))
                 + len(valid_cas_by_date.get(day, set()))
+                + len(unclassified_extended_by_date.get(day, set()))
             )
             if resolved.day_type == CalendarDayType.PENDING_SESSION.value:
                 unassessed_days.append(day)
@@ -599,6 +607,7 @@ def evaluate_completeness(
                 reason_counts[MissingBarReason.EXCHANGE_CLOSED.value] += 1
                 status = "CLOSED"
             if closed_observations:
+                total_unexpected_observations += closed_observations
                 day_reasons.append(MissingBarReason.UNEXPECTED_CANONICAL_BAR.value)
                 reason_counts[MissingBarReason.UNEXPECTED_CANONICAL_BAR.value] += closed_observations
                 blocking_reasons.append(
@@ -650,10 +659,23 @@ def evaluate_completeness(
         expected_cas_set = set(resolved.closing_auction_slots_ist)
         observed_set = valid_continuous_by_date.get(day, set())
         observed_cas_set = valid_cas_by_date.get(day, set())
-        unexpected_observations = (
-            (observed_set - expected_continuous_set)
-            | (observed_cas_set - expected_cas_set)
+        unclassified_set = unclassified_extended_by_date.get(day, set())
+        cas_eligibility_unassessed = resolved.eligibility_status == "NOT_ASSESSED"
+        unassessed_cas_count = (
+            len(observed_cas_set) + len(unclassified_set)
+            if cas_eligibility_unassessed
+            else 0
         )
+        unexpected_observations = observed_set - expected_continuous_set
+        if not cas_eligibility_unassessed:
+            unexpected_observations = (
+                unexpected_observations
+                | (observed_cas_set - expected_cas_set)
+                | unclassified_set
+            )
+        elif unassessed_cas_count:
+            day_reasons.append(MissingBarReason.SPECIAL_SESSION_RULE.value)
+            reason_counts[MissingBarReason.SPECIAL_SESSION_RULE.value] += unassessed_cas_count
         unexpected_count = len(unexpected_observations)
         total_unexpected_observations += unexpected_count
         if unexpected_observations:
@@ -740,6 +762,7 @@ def evaluate_completeness(
                 observed_valid_closing_auction_bars=observed_cas_count,
                 missing_closing_auction_bars=missing_cas_count,
                 unexpected_observation_count=unexpected_count,
+                unassessed_cas_observation_count=unassessed_cas_count,
                 zero_volume_valid_bars=zv,
                 missing_expected_bars=missing_count,
                 provider_no_bar_count=provider_no_bar,
@@ -807,7 +830,11 @@ def evaluate_completeness(
         interval=interval,
         requested_from_date=from_date.isoformat(),
         requested_to_date=to_date.isoformat(),
-        lifecycle_verified=bool(lifecycle and lifecycle.has_verified_provenance),
+        lifecycle_verified=bool(
+            lifecycle
+            and lifecycle.instrument_key == instrument_key
+            and lifecycle.has_verified_provenance
+        ),
         lifecycle_listing_date=(
             lifecycle.listing_date.isoformat() if lifecycle and lifecycle.listing_date else None
         ),
