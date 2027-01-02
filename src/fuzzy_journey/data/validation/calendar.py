@@ -21,7 +21,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, time, timedelta
 from enum import StrEnum
 from pathlib import Path
@@ -325,6 +325,8 @@ class ScheduleWindowRef:
         if self.effective_to is not None and self.effective_to < self.effective_from:
             raise CalendarError("ScheduleWindowRef.effective_to precedes effective_from.")
         object.__setattr__(self, "source_refs", tuple(self.source_refs))
+        if len(set(self.source_refs)) != len(self.source_refs):
+            raise CalendarError("ScheduleWindowRef.source_refs contains duplicate source IDs.")
 
     def to_dict(self) -> dict[str, object]:
         """Serialize to a deterministic JSON-compatible dictionary."""
@@ -419,6 +421,32 @@ class TradingCalendarSnapshot:
         object.__setattr__(self, "weekend_holidays", tuple(self.weekend_holidays))
         object.__setattr__(self, "pending_dates", frozenset(self.pending_dates))
 
+        copied_windows = tuple(self.schedule_windows)
+        for window in copied_windows:
+            if not isinstance(window, ScheduleWindowRef):
+                raise CalendarError("schedule_windows must contain ScheduleWindowRef instances.")
+            if window.effective_from < self.coverage_start or (
+                window.effective_to is not None and window.effective_to > self.coverage_end
+            ):
+                raise CalendarError(
+                    f"Schedule window {window.schedule_id!r} lies outside calendar coverage."
+                )
+            for ref in window.source_refs:
+                if ref not in known_source_ids:
+                    raise CalendarError(
+                        f"Schedule window {window.schedule_id!r} references unknown source_id {ref!r}."
+                    )
+        ordered_windows = sorted(copied_windows, key=lambda w: w.effective_from)
+        previous_end: date | None = None
+        for window in ordered_windows:
+            if previous_end is not None and window.effective_from <= previous_end:
+                raise CalendarError(
+                    f"Schedule window overlap at {window.schedule_id!r} "
+                    f"({window.effective_from.isoformat()})."
+                )
+            previous_end = window.effective_to or self.coverage_end
+        object.__setattr__(self, "schedule_windows", copied_windows)
+
         copied_rules: dict[date, CalendarDayRule] = {}
         for day, rule in self.day_rules.items():
             if not isinstance(day, date) or isinstance(day, datetime):
@@ -458,6 +486,64 @@ class TradingCalendarSnapshot:
                         f"(source {src.source_id!r} has sha256={src.sha256!r}, "
                         f"review_status={src.review_status!r})."
                     )
+            # A complete calendar needs evidence covering every claimed date, not
+            # merely one verified source somewhere inside the interval.
+            coverage_intervals = sorted(
+                (
+                    max(src.covered_from, self.coverage_start),
+                    min(src.covered_to, self.coverage_end),
+                )
+                for src in sources_tuple
+                if src.review_status == "verified"
+                and src.sha256 is not None
+                and src.covered_to >= self.coverage_start
+                and src.covered_from <= self.coverage_end
+                and src.exchange_segment in {self.segment, "Capital Market", "NSE_EQ"}
+            )
+            cursor = self.coverage_start
+            for interval_start, interval_end in coverage_intervals:
+                if interval_end < cursor:
+                    continue
+                if interval_start > cursor:
+                    raise CalendarError(
+                        f"Verified source coverage gap at {cursor.isoformat()} "
+                        f"before {interval_start.isoformat()}."
+                    )
+                cursor = max(cursor, interval_end + timedelta(days=1))
+                if cursor > self.coverage_end:
+                    break
+            if cursor <= self.coverage_end:
+                raise CalendarError(
+                    f"Verified source coverage does not reach {self.coverage_end.isoformat()}."
+                )
+
+            # Schedule windows must form a contiguous, non-overlapping partition
+            # of the full claimed range. Special day rules still override the window.
+            if not ordered_windows:
+                raise CalendarError(
+                    "calendar_complete=True requires schedule windows covering the full range."
+                )
+            schedule_cursor = self.coverage_start
+            for window in ordered_windows:
+                if window.effective_from > schedule_cursor:
+                    raise CalendarError(
+                        f"Schedule window coverage gap at {schedule_cursor.isoformat()}."
+                    )
+                if window.effective_from < schedule_cursor:
+                    raise CalendarError(
+                        f"Schedule window overlap at {window.schedule_id!r}."
+                    )
+                if not window.source_refs:
+                    raise CalendarError(
+                        f"Schedule window {window.schedule_id!r} requires source references."
+                    )
+                window_end = window.effective_to or self.coverage_end
+                schedule_cursor = window_end + timedelta(days=1)
+            if schedule_cursor <= self.coverage_end:
+                raise CalendarError(
+                    f"Schedule windows do not cover through {self.coverage_end.isoformat()}."
+                )
+
             if self.pending_dates:
                 pending_list = ", ".join(sorted(d.isoformat() for d in self.pending_dates))
                 raise CalendarError(
@@ -665,19 +751,51 @@ class TradingCalendarSnapshot:
                 source_refs=(),
             )
 
+        matching_windows = [
+            window
+            for window in self.schedule_windows
+            if window.effective_from <= trading_date
+            and (window.effective_to is None or trading_date <= window.effective_to)
+        ]
+        if len(matching_windows) > 1 or (self.calendar_complete and len(matching_windows) != 1):
+            return ResolvedCalendarDay(
+                trading_date=trading_date,
+                day_type=CalendarDayType.PENDING_SESSION.value,
+                is_trading_day=False,
+                is_verified=False,
+                reason="No unique verified schedule window covers this trading date.",
+                schedule=None,
+                eligibility_status="NOT_ASSESSED",
+                continuous_slots_ist=(),
+                closing_auction_slots_ist=(),
+                source_refs=(),
+            )
         resolved = resolve_session_schedule(
             trading_date,
             cas_eligible=cas_eligible,
             cas_eligible_as_of_date=cas_eligible_as_of_date,
             historical_cas_eligibility_confirmed=historical_cas_eligibility_confirmed,
         )
+        schedule = resolved.schedule
+        source_refs = tuple(s.source_id for s in self.sources)
+        if matching_windows:
+            window = matching_windows[0]
+            schedule = replace(
+                schedule,
+                schedule_id=window.schedule_id,
+                version=window.version,
+                effective_from=window.effective_from,
+                effective_to=window.effective_to,
+                source="; ".join(window.source_refs),
+            )
+            source_refs = window.source_refs
         return ResolvedCalendarDay(
             trading_date=trading_date,
             day_type=CalendarDayType.REGULAR_TRADING_DAY.value,
             is_trading_day=True,
-            is_verified=self.calendar_complete,
-            reason="Standard weekday session under versioned schedule.",
-            schedule=resolved.schedule,
+            is_verified=self.calendar_complete and bool(matching_windows),
+            reason="Standard weekday session under effective versioned schedule window.",
+            schedule=schedule,
             eligibility_status=resolved.eligibility_status,
             continuous_slots_ist=_enumerate_slots(
                 trading_date,
@@ -691,7 +809,7 @@ class TradingCalendarSnapshot:
                 resolved.schedule.closing_auction_end,
                 tz,
             ),
-            source_refs=tuple(s.source_id for s in self.sources),
+            source_refs=source_refs,
         )
 
     def to_exchange_calendar(self) -> ExchangeCalendar:
