@@ -27,6 +27,7 @@ REPLAY_EQUIVALENCE_EXCLUDED_FIELDS: tuple[str, ...] = (
     "source_raw_sha256",
     "source_record_index",
     "trading_symbol",
+    "cas_eligible_status",
 )
 
 
@@ -78,8 +79,10 @@ class CanonicalCandle:
 
         Delivery-specific evidence (``source_raw_sha256``, ``source_record_index``,
         ``original_source_timestamp``, and ``trading_symbol``) is intentionally
-        excluded and retained separately in ``canonical_observations``. The
-        operational ``ingested_at_utc`` timestamp is also excluded.
+        excluded and retained separately in ``canonical_observations``. The current
+        BOD ``cas_eligible_status`` is retrieval-time instrument metadata, not a
+        historical candle attribute, so it is excluded from market-observation identity.
+        The operational ``ingested_at_utc`` timestamp is also excluded.
         """
         return {
             "exchange": self.exchange,
@@ -99,7 +102,7 @@ class CanonicalCandle:
             "session_class": self.session_class,
             "session_classification_version": self.session_classification_version,
             "session_schedule_id": self.session_schedule_id,
-            "cas_eligible_status": self.cas_eligible_status,
+            # Current BOD eligibility is delivery-time metadata, not historical bar identity.
             "historical_cas_eligibility_status": self.historical_cas_eligibility_status,
             "provider": self.provider,
             "corporate_action_adjustment_status": self.corporate_action_adjustment_status,
