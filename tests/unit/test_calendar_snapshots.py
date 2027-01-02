@@ -214,6 +214,8 @@ def test_shortened_session_weekend_rule_coverage_bounds_and_version_change() -> 
                 effective_from=date(2026, 7, 1),
                 effective_to=date(2026, 7, 10),
                 source_refs=("synth_src",),
+                continuous_start=time(9, 15),
+                continuous_end=time(15, 25),
             ),
         ),
         day_rules={
@@ -281,6 +283,8 @@ def test_shortened_session_weekend_rule_coverage_bounds_and_version_change() -> 
                 effective_from=date(2026, 7, 1),
                 effective_to=date(2026, 7, 10),
                 source_refs=("synth_src",),
+                continuous_start=time(9, 15),
+                continuous_end=time(15, 25),
             ),
         ),
         day_rules={
@@ -325,6 +329,8 @@ def test_complete_calendar_requires_source_coverage_for_claimed_range() -> None:
                     effective_from=date(2026, 7, 1),
                     effective_to=date(2026, 7, 3),
                     source_refs=("synth_src",),
+                    continuous_start=time(9, 15),
+                    continuous_end=time(15, 25),
                 ),
             ),
             calendar_complete=True,
@@ -381,6 +387,8 @@ def test_regular_day_resolution_uses_effective_schedule_window_metadata() -> Non
                 effective_from=date(2026, 7, 1),
                 effective_to=date(2026, 7, 3),
                 source_refs=("synth_src",),
+                continuous_start=time(10, 0),
+                continuous_end=time(10, 55),
             ),
         ),
         calendar_complete=True,
@@ -390,3 +398,6 @@ def test_regular_day_resolution_uses_effective_schedule_window_metadata() -> Non
     assert resolved.schedule is not None
     assert resolved.schedule.schedule_id == "custom_nse_cash_session"
     assert resolved.schedule.version == "9.9"
+    assert len(resolved.continuous_slots_ist) == 12
+    assert resolved.continuous_slots_ist[0].time() == time(10, 0)
+    assert resolved.continuous_slots_ist[-1].time() == time(10, 55)
