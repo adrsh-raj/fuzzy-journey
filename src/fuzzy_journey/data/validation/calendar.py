@@ -902,16 +902,10 @@ class TradingCalendarSnapshot:
         if trading_date < CAS_INITIAL_EFFECTIVE_DATE:
             eligibility_status = "NOT_APPLICABLE"
             cas_applicability = "pre_cas"
-        elif (
-            window.cas_continuous_start is not None
-            and window.cas_continuous_end is not None
-        ):
+        elif window.cas_continuous_start is not None and window.cas_continuous_end is not None:
             date_confirmed = cas_eligible is not None and (
                 historical_cas_eligibility_confirmed
-                or (
-                    cas_eligible_as_of_date is not None
-                    and cas_eligible_as_of_date == trading_date
-                )
+                or (cas_eligible_as_of_date is not None and cas_eligible_as_of_date == trading_date)
             )
             if not date_confirmed:
                 cont_start = max(cont_start, window.cas_continuous_start)
