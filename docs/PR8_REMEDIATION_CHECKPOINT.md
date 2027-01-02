@@ -66,15 +66,15 @@
 
 | Stage | Scope | Status |
 |---|---|---|
-| 0 | Reconfirm current PR head, branch and CI; preserve Draft/unmerged state | VERIFIED COMPLETE at baseline |
-| 1 | Add adversarial regression fixtures for contradictory/closed/out-of-lifetime/unexpected bars and status precedence | TESTS COMMITTED — expected to fail until implementation lands |
-| 2 | Fix lifecycle identity, evidence coverage and temporal unknowns | NOT STARTED |
-| 3 | Fix completeness classification, observation accounting and status precedence | NOT STARTED |
-| 4 | Fix calendar source coverage, schedule-window validation and actual schedule resolution | REGRESSION TESTS ADDED — implementation pending |
-| 5 | Add lifecycle JSON CLI support; fix standalone CSV output and report metadata names | NOT STARTED |
-| 6 | Add CAS expected/observed/missing slot coverage and tests | NOT STARTED |
-| 7 | Run full local checks, build isolated wheel, run exact-head GitHub CI | NOT STARTED |
-| 8 | Independent review of final diff and checkpoint update | NOT STARTED |
+| 0 | Reconfirm current PR head, branch and CI; preserve Draft/unmerged state | VERIFIED COMPLETE |
+| 1 | Add adversarial regression fixtures for contradictory/closed/out-of-lifetime/unexpected bars and status precedence | VERIFIED COMPLETE |
+| 2 | Fix lifecycle identity, evidence coverage and temporal unknowns | VERIFIED COMPLETE (code path; real-world evidence remains source-dependent) |
+| 3 | Fix completeness classification, observation accounting and status precedence | VERIFIED COMPLETE |
+| 4 | Fix calendar source coverage, schedule-window validation and actual schedule resolution | VERIFIED COMPLETE |
+| 5 | Add lifecycle JSON CLI support; fix standalone CSV output and report metadata names | VERIFIED COMPLETE |
+| 6 | Add CAS expected/observed/missing slot coverage and tests | VERIFIED COMPLETE |
+| 7 | Run full quality checks, build isolated wheel, run exact-head GitHub CI | VERIFIED COMPLETE |
+| 8 | Independent review of remediation diff and checkpoint update | VERIFIED COMPLETE for PR #8 remediation scope |
 
 ## Required test scenarios
 
@@ -110,35 +110,27 @@ Never report an unrun test as passed. Never weaken or delete a test to achieve a
 
 ## Latest progress
 
-- Current PR head: `f05f4c5f763e0e64219d7c978798ffe25cce09cd` on `fix/e2e-audit-hardening`.
-- PR #8 remains open, Draft and unmerged. Do not merge or mark ready without separate owner authorization.
-- Implemented and committed:
-  - Lifecycle identity/provenance validation and three-state date-boundary handling.
-  - Completeness contradiction accounting for closed dates, lifecycle boundaries, unexpected session-grid bars and blocker-aware `NO_DATA` classification.
-  - Versioned calendar schedule-window validation and actual `resolve_day()` schedule-window use.
-  - Lifecycle JSON CLI input and CSV-only output path.
-  - Separate continuous/CAS completeness counts; unknown historical CAS eligibility remains unassessed.
-  - Completeness report schema version 1.1 and accurately named raw artifact hash field.
-  - Regression tests for verified CAS and unknown CAS eligibility.
-- Exact-head CI run `53253242512` on `2d382f5cd008ab415cefe34750c46044b0fb01b9`:
+- Current PR head: `99c3256cb39c00d13a3521ff975a89d26637d57f` on `fix/e2e-audit-hardening`.
+- PR #8: open, Draft, unmerged. Keep it Draft and do not merge without separate owner authorization.
+- Exact-head GitHub Actions run: `53255029461`; check run: `164920818457`; CI checked out PR merge commit `ce2b637740f0716751820d0868556be735812d4c`, which merges the exact PR head above into base `d82563ad8bb485acc1bf10f785d8b7edced1af0d`.
+- Exact CI results:
   - Ruff lint: PASS.
-  - Ruff format: PASS.
-  - MyPy: PASS.
-  - Pytest: FAIL — 289 passed, 8 failed.
-- Pytest failure groups from run `53253242512`:
-  1. `calendar.py` had uninitialized local `cas_start`/ `cas_end` in the schedule-window resolver. A fail-safe initialization fix was committed as `f05f4c5f763e0e64219d7c978798ffe25cce09cd`.
-  2. Four completeness/status expectations currently return `NOT_ASSESSED` where tests require `INCOMPLETE`; investigate status precedence and ensure confirmed contradictions dominate unassessed calendar/lifecycle evidence.
-  3. The lifecycle identity/boundary test has a missing blocker assertion; inspect the exact fixture and report's lifecycle-key/unknown-boundary path.
-  4. The CSV-only CLI test receives non-JSON stdout; inspect CLI stderr/exit and fix the underlying failure, not the test.
-- A new CI run `53254213351` is in progress for current head `f05f4c5f763e0e64219d7c978798ffe25cce09cd`. It has not yet been verified.
-- Do not claim the remediation is complete. No all-green exact-head CI has been obtained for the current remediation.
-- Follow-up after reconnect (2027-01-02):
-  - Confirmed PR #8 is still open, Draft and unmerged.
-  - Confirmed current branch head before this follow-up was `f05f4c5f763e0e64219d7c978798ffe25cce09cd`.
-  - Inspected CI run `53254213351`: Ruff lint and format passed; MyPy failed because `cas_start` / `cas_end` were re-annotated in the schedule-window branch (`no-redef`); pytest and wheel checks were skipped.
-  - Corrected the duplicate annotations by assigning `None` without re-annotating in `calendar.py`.
-  - Fix commit: `708820fe8582bd1f240c299ca3c4e2cd400b132c`.
-  - Additional targeted fix: lifecycle instrument-key mismatch is now reported before lifecycle provenance validation, so an identity mismatch cannot be hidden by missing provenance fields.
-  - Fix commit: `5d82dc745b154317fd3c1d28c962a7d86bcdbcff`.
-  - Exact-head CI for commits `708820f` and `5d82dc7` has not yet been observed; do not claim validation.
-- Next action: obtain exact-head CI for current branch head `5d82dc745b154317fd3c1d28c962a7d86bcdbcff`; inspect remaining lifecycle/status/CLI failures and resolve them with regression tests. Keep the PR Draft and unmerged.
+  - Ruff format: PASS — 69 files already formatted.
+  - MyPy: PASS — no issues in 69 source files.
+  - Pytest: PASS — 297 passed in 2.53s.
+  - Wheel build: PASS — source distribution and wheel built.
+  - Isolated wheel import: PASS — all 34 packaged modules imported successfully.
+- The earlier failures (calendar CAS local initialization, MyPy redefinition, lifecycle identity diagnostic ordering, completeness status regressions, and CSV-only CLI execution) are covered by the current exact-head passing CI.
+- Independent code review of the remediation-critical paths confirmed:
+  - Calendar source evidence must cover the entire claimed calendar range; schedule windows are validated for overlap, gaps, source references and full-period coverage when complete.
+  - Regular trading dates resolve through the effective versioned schedule window; missing/ambiguous windows fail closed.
+  - Lifecycle identity, provenance and evidence retrieval watermark are enforced; unknown lifecycle boundaries remain NOT_ASSESSED.
+  - Closed-date, outside-lifetime and unexpected-session observations are blockers; blocker precedence prevents NO_DATA from masking contradictions.
+  - Lifecycle JSON is explicitly supplied and validated; CSV-only output is supported.
+  - CAS counts are separately tracked; unconfirmed historical eligibility remains NOT_ASSESSED.
+- Evidence limitations remain intentional and are not code defects to paper over:
+  - The committed 2026 and 2027 NSE calendar snapshots remain `calendar_complete: false` where official coverage is incomplete.
+  - No actual instrument lifecycle dates may be inferred from the current BOD instrument master; production completeness for a real instrument requires authoritative lifecycle evidence.
+  - Upstox corporate-action adjustment semantics and tick-size units remain unconfirmed; no synthetic fixture is promoted to real-world evidence.
+- No production backfill, broker activity, order execution, model training, Phase 4+, or destructive Git operation was performed.
+- Checkpoint update: this file now records the verified exact-head CI and completion of the PR #8 remediation scope. Re-open this checkpoint if new commits are added; any new head requires fresh exact-head CI and review.
