@@ -465,7 +465,9 @@ def evaluate_completeness(
             reason_counts[MissingBarReason.QUARANTINED.value] += day_quarantined_count
 
         day_reasons: list[str] = []
-        active_state = lifecycle.is_active_on(day) if lifecycle is not None and lifecycle_key_matches else None
+        active_state = None
+        if lifecycle is not None and lifecycle_key_matches:
+            active_state = lifecycle.is_active_on(day)
         if active_state is None:
             unassessed_days.append(day)
             day_reasons.append(MissingBarReason.UNKNOWN.value)
@@ -506,14 +508,16 @@ def evaluate_completeness(
             day_reasons.append(MissingBarReason.OUTSIDE_INSTRUMENT_LIFETIME.value)
             obs_count = len(valid_continuous_by_date.get(day, set()))
             cas_obs_count = len(valid_cas_by_date.get(day, set()))
-            if obs_count or cas_obs_count:
-                total_unexpected_observations += obs_count + cas_obs_count
+            unclassified_obs_count = len(unclassified_extended_by_date.get(day, set()))
+            outside_count = obs_count + cas_obs_count + unclassified_obs_count
+            if outside_count:
+                total_unexpected_observations += outside_count
                 reason_counts[
                     MissingBarReason.CANONICAL_OBSERVATIONS_OUTSIDE_INSTRUMENT_LIFETIME.value
-                ] += obs_count + cas_obs_count
+                ] += outside_count
                 blocking_reasons.append(
                     "CANONICAL_OBSERVATIONS_OUTSIDE_INSTRUMENT_LIFETIME:"
-                    f"{day.isoformat()}:{obs_count + cas_obs_count}"
+                    f"{day.isoformat()}:{outside_count}"
                 )
             reason_counts[MissingBarReason.OUTSIDE_INSTRUMENT_LIFETIME.value] += 1
             session_rows.append(
@@ -528,7 +532,7 @@ def evaluate_completeness(
                     expected_closing_auction_bars=0,
                     observed_valid_closing_auction_bars=cas_obs_count,
                     missing_closing_auction_bars=0,
-                    unexpected_observation_count=obs_count + cas_obs_count,
+                    unexpected_observation_count=outside_count,
                     zero_volume_valid_bars=zero_vol_by_date.get(day, 0),
                     missing_expected_bars=0,
                     provider_no_bar_count=0,
