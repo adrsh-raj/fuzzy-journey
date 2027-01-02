@@ -8,9 +8,11 @@ import json
 import sys
 from collections.abc import Sequence
 from datetime import date
+import json
 from pathlib import Path
 
 from fuzzy_journey.data.ingestion import BackfillChunkRecord, BackfillStateStore
+from fuzzy_journey.data.models import InstrumentIdentityChange, InstrumentLifecycle
 from fuzzy_journey.data.storage import SQLiteCanonicalStore
 from fuzzy_journey.data.validation import (
     CalendarError,
@@ -25,6 +27,68 @@ def _parse_date(raw: str) -> date:
         return date.fromisoformat(raw)
     except ValueError as exc:
         raise argparse.ArgumentTypeError(f"Invalid YYYY-MM-DD date: {raw}") from exc
+
+
+def _load_lifecycle_json(path: Path, *, instrument_key: str) -> InstrumentLifecycle:
+    """Load a verified, provenance-backed lifecycle record for exactly one instrument."""
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError(f"Unable to read lifecycle JSON: {exc}") from exc
+    if not isinstance(payload, dict):
+        raise ValueError("Lifecycle JSON root must be an object.")
+    if payload.get("verified") is not True:
+        raise ValueError("Lifecycle JSON must explicitly set verified=true.")
+    if payload.get("instrument_key") != instrument_key:
+        raise ValueError("Lifecycle instrument_key does not match --instrument-key.")
+
+    def parse_optional_date(name: str) -> date | None:
+        raw = payload.get(name)
+        if raw is None:
+            return None
+        if not isinstance(raw, str):
+            raise ValueError(f"Lifecycle {name} must be an ISO YYYY-MM-DD string or null.")
+        try:
+            return date.fromisoformat(raw)
+        except ValueError as exc:
+            raise ValueError(f"Lifecycle {name} is not a valid ISO date.") from exc
+
+    raw_changes = payload.get("identity_changes", [])
+    if not isinstance(raw_changes, list):
+        raise ValueError("Lifecycle identity_changes must be a list.")
+    changes: list[InstrumentIdentityChange] = []
+    for index, raw_change in enumerate(raw_changes):
+        if not isinstance(raw_change, dict):
+            raise ValueError(f"Lifecycle identity_changes[{index}] must be an object.")
+        changes.append(
+            InstrumentIdentityChange(
+                effective_date=date.fromisoformat(raw_change["effective_date"]),
+                change_type=str(raw_change["change_type"]),
+                previous_value=str(raw_change["previous_value"]),
+                new_value=str(raw_change["new_value"]),
+                source=str(raw_change["source"]),
+                source_sha256=raw_change.get("source_sha256"),
+                notes=str(raw_change.get("notes", "")),
+            )
+        )
+
+    lifecycle = InstrumentLifecycle(
+        instrument_key=instrument_key,
+        listing_date=parse_optional_date("listing_date"),
+        delisting_date=parse_optional_date("delisting_date"),
+        verified=True,
+        source=payload.get("source"),
+        source_sha256=payload.get("source_sha256"),
+        retrieved_at_utc=payload.get("retrieved_at_utc"),
+        identity_changes=tuple(changes),
+        notes=str(payload.get("notes", "")),
+    )
+    if not lifecycle.has_verified_provenance:
+        raise ValueError(
+            "Lifecycle evidence requires a source URL/reference, lowercase SHA-256 digest, "
+            "and timezone-aware retrieved_at_utc."
+        )
+    return lifecycle
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -56,6 +120,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Optional versioned TradingCalendarSnapshot JSON path",
     )
     parser.add_argument(
+        "--lifecycle-json",
+        type=Path,
+        default=None,
+        help="Verified InstrumentLifecycle JSON matching --instrument-key",
+    )
+    parser.add_argument(
         "--output-json",
         type=Path,
         default=None,
@@ -79,6 +149,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             if args.calendar_snapshot is not None
             else None
         )
+        lifecycle = (
+            _load_lifecycle_json(args.lifecycle_json, instrument_key=args.instrument_key)
+            if args.lifecycle_json is not None
+            else None
+        )
         with SQLiteCanonicalStore(args.db_path) as store:
             candles = store.fetch_canonical_candles(instrument_key=args.instrument_key)
             quarantine = store.fetch_quarantine_records(instrument_key=args.instrument_key)
@@ -96,12 +171,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             to_date=args.to_date,
             candles=candles,
             calendar_snapshot=snapshot,
+            lifecycle=lifecycle,
             quarantine_records=quarantine,
             chunks=chunks,
             trading_symbol=args.symbol,
             isin=args.isin,
         )
-        if args.output_json is not None:
+        if args.output_json is not None or args.output_csv is not None:
             write_completeness_report(
                 report,
                 json_path=args.output_json,
