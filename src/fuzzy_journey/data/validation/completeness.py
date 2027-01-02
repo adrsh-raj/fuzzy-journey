@@ -501,6 +501,7 @@ def evaluate_completeness(
             obs_count = len(valid_continuous_by_date.get(day, set()))
             cas_obs_count = len(valid_cas_by_date.get(day, set()))
             if obs_count or cas_obs_count:
+                total_unexpected_observations += obs_count + cas_obs_count
                 reason_counts[
                     MissingBarReason.CANONICAL_OBSERVATIONS_OUTSIDE_INSTRUMENT_LIFETIME.value
                 ] += obs_count + cas_obs_count
