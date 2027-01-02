@@ -34,39 +34,152 @@
       "version": "2.0",
       "effective_from": "2027-01-01",
       "effective_to": "2027-12-31",
-      "source_refs": ["nse_cmtr_78111"],
-      "notes": "Assumes revised CAS schedule continues until further NSE notice; per-date CAS eligibility confirmation still required."
+      "source_refs": [
+        "nse_cmtr_78111"
+      ],
+      "notes": "Assumes revised CAS schedule continues until further NSE notice; per-date CAS eligibility confirmation still required.",
+      "continuous_start": "09:15:00",
+      "continuous_end": "15:25:00",
+      "cas_continuous_start": "09:15:00",
+      "cas_continuous_end": "15:25:00",
+      "closing_auction_start": "15:30:00",
+      "closing_auction_end": "15:35:00",
+      "closing_auction_wall_window": "15:30-15:40 IST",
+      "is_verified": false
     }
   ],
   "day_rules": [
-    {"trading_date": "2027-01-26", "day_type": "exchange_holiday", "reason": "Republic Day", "source_refs": ["nse_cmtr_78111"], "is_verified": true},
-    {"trading_date": "2027-03-10", "day_type": "exchange_holiday", "reason": "Id-Ul-Fitr (Ramadan Eid)", "source_refs": ["nse_cmtr_78111"], "is_verified": true},
-    {"trading_date": "2027-03-22", "day_type": "exchange_holiday", "reason": "Holi", "source_refs": ["nse_cmtr_78111"], "is_verified": true},
-    {"trading_date": "2027-03-26", "day_type": "exchange_holiday", "reason": "Good Friday", "source_refs": ["nse_cmtr_78111"], "is_verified": true},
-    {"trading_date": "2027-04-14", "day_type": "exchange_holiday", "reason": "Dr. Baba Saheb Ambedkar Jayanti", "source_refs": ["nse_cmtr_78111"], "is_verified": true},
-    {"trading_date": "2027-04-15", "day_type": "exchange_holiday", "reason": "Shri Ram Navami", "source_refs": ["nse_cmtr_78111"], "is_verified": true},
-    {"trading_date": "2027-04-19", "day_type": "exchange_holiday", "reason": "Shri Mahavir Jayanti", "source_refs": ["nse_cmtr_78111"], "is_verified": true},
-    {"trading_date": "2027-05-17", "day_type": "exchange_holiday", "reason": "Bakri Id", "source_refs": ["nse_cmtr_78111"], "is_verified": true},
-    {"trading_date": "2027-06-16", "day_type": "exchange_holiday", "reason": "Muharram", "source_refs": ["nse_cmtr_78111"], "is_verified": true},
+    {
+      "trading_date": "2027-01-26",
+      "day_type": "exchange_holiday",
+      "reason": "Republic Day",
+      "source_refs": [
+        "nse_cmtr_78111"
+      ],
+      "is_verified": true
+    },
+    {
+      "trading_date": "2027-03-10",
+      "day_type": "exchange_holiday",
+      "reason": "Id-Ul-Fitr (Ramadan Eid)",
+      "source_refs": [
+        "nse_cmtr_78111"
+      ],
+      "is_verified": true
+    },
+    {
+      "trading_date": "2027-03-22",
+      "day_type": "exchange_holiday",
+      "reason": "Holi",
+      "source_refs": [
+        "nse_cmtr_78111"
+      ],
+      "is_verified": true
+    },
+    {
+      "trading_date": "2027-03-26",
+      "day_type": "exchange_holiday",
+      "reason": "Good Friday",
+      "source_refs": [
+        "nse_cmtr_78111"
+      ],
+      "is_verified": true
+    },
+    {
+      "trading_date": "2027-04-14",
+      "day_type": "exchange_holiday",
+      "reason": "Dr. Baba Saheb Ambedkar Jayanti",
+      "source_refs": [
+        "nse_cmtr_78111"
+      ],
+      "is_verified": true
+    },
+    {
+      "trading_date": "2027-04-15",
+      "day_type": "exchange_holiday",
+      "reason": "Shri Ram Navami",
+      "source_refs": [
+        "nse_cmtr_78111"
+      ],
+      "is_verified": true
+    },
+    {
+      "trading_date": "2027-04-19",
+      "day_type": "exchange_holiday",
+      "reason": "Shri Mahavir Jayanti",
+      "source_refs": [
+        "nse_cmtr_78111"
+      ],
+      "is_verified": true
+    },
+    {
+      "trading_date": "2027-05-17",
+      "day_type": "exchange_holiday",
+      "reason": "Bakri Id",
+      "source_refs": [
+        "nse_cmtr_78111"
+      ],
+      "is_verified": true
+    },
+    {
+      "trading_date": "2027-06-16",
+      "day_type": "exchange_holiday",
+      "reason": "Muharram",
+      "source_refs": [
+        "nse_cmtr_78111"
+      ],
+      "is_verified": true
+    },
     {
       "trading_date": "2027-10-29",
       "day_type": "pending_session",
       "reason": "Diwali Laxmi Pujan - Muhurat Trading timings to be notified subsequently by NSE",
-      "source_refs": ["nse_cmtr_78111"],
+      "source_refs": [
+        "nse_cmtr_78111"
+      ],
       "is_verified": false,
       "notes": "Blocked as a normal session until NSE issues a circular specifying verified Muhurat timings."
     }
   ],
   "weekend_holidays": [
-    {"date": "2027-03-06", "description": "Mahashivratri"},
-    {"date": "2027-05-01", "description": "Maharashtra Day"},
-    {"date": "2027-08-15", "description": "Independence Day"},
-    {"date": "2027-09-04", "description": "Ganesh Chaturthi"},
-    {"date": "2027-10-02", "description": "Mahatma Gandhi Jayanti"},
-    {"date": "2027-10-09", "description": "Dussehra"},
-    {"date": "2027-10-30", "description": "Diwali-Balipratipada"},
-    {"date": "2027-11-14", "description": "Prakash Gurpurb Sri Guru Nanak Dev"},
-    {"date": "2027-12-25", "description": "Christmas"}
+    {
+      "date": "2027-03-06",
+      "description": "Mahashivratri"
+    },
+    {
+      "date": "2027-05-01",
+      "description": "Maharashtra Day"
+    },
+    {
+      "date": "2027-08-15",
+      "description": "Independence Day"
+    },
+    {
+      "date": "2027-09-04",
+      "description": "Ganesh Chaturthi"
+    },
+    {
+      "date": "2027-10-02",
+      "description": "Mahatma Gandhi Jayanti"
+    },
+    {
+      "date": "2027-10-09",
+      "description": "Dussehra"
+    },
+    {
+      "date": "2027-10-30",
+      "description": "Diwali-Balipratipada"
+    },
+    {
+      "date": "2027-11-14",
+      "description": "Prakash Gurpurb Sri Guru Nanak Dev"
+    },
+    {
+      "date": "2027-12-25",
+      "description": "Christmas"
+    }
   ],
-  "pending_dates": ["2027-10-29"]
+  "pending_dates": [
+    "2027-10-29"
+  ]
 }
