@@ -18,6 +18,7 @@ from fuzzy_journey.data.canonical import (
     MANIFEST_TRUST_TAMPER_EVIDENT,
     MANIFEST_TRUST_UNSIGNED_LEGACY,
     CanonicalCandle,
+    ObservationRevisionRecord,
     RawArtifactVerificationError,
     compute_manifest_semantic_digest,
     load_phase1_manifest,
@@ -649,3 +650,134 @@ def test_snapshot_preserves_unassessed_date_ranges_as_strings() -> None:
     assert isinstance(summaries, list)
     assert summaries[0]["unassessed_date_ranges"] == ["2026-12-01..2026-12-07"]
     assert snap.payload["final_gate_status"] == "BLOCKED"
+
+@pytest.mark.unit
+def test_current_bod_cas_status_is_not_market_replay_identity(tmp_path: Path) -> None:
+    row = ["2026-12-07T09:15:00+05:30", 100.0, 101.0, 99.0, 100.5, 500]
+    mp_a, _, raw_a = _make_fixture(tmp_path, [row], name="bod_eligible")
+    mp_b, _, raw_b = _make_fixture(tmp_path, [row], name="bod_missing")
+
+    payload_b = json.loads(mp_b.read_text(encoding="utf-8"))
+    payload_b["cas_eligible_at_retrieval"] = None
+    payload_b["cas_eligible_status"] = "missing"
+    payload_b["cas_eligible_as_of_date"] = None
+    _write_manifest(mp_b, payload_b)
+
+    batch_a = normalize_raw_artifact(
+        load_phase1_manifest(mp_a, data_dir=tmp_path),
+        raw_a,
+        ingested_at_utc="2027-01-01T00:00:00+00:00",
+    )
+    batch_b = normalize_raw_artifact(
+        load_phase1_manifest(mp_b, data_dir=tmp_path),
+        raw_b,
+        ingested_at_utc="2027-01-01T01:00:00+00:00",
+    )
+
+    # Current BOD CAS eligibility is retrieval-time metadata. It must not turn
+    # identical OHLCV observations into a false market-data revision.
+    assert batch_a.accepted_candles[0].cas_eligible_status != (
+        batch_b.accepted_candles[0].cas_eligible_status
+    )
+    assert (
+        batch_a.accepted_candles[0].replay_equivalence_map()
+        == batch_b.accepted_candles[0].replay_equivalence_map()
+    )
+
+    with SQLiteCanonicalStore(tmp_path / "canonical" / "bod-metadata.sqlite3") as store:
+        first = store.ingest_batch(batch_a)
+        second = store.ingest_batch(batch_b)
+        assert first.accepted_inserted == 1
+        assert second.accepted_inserted == 0
+        assert second.duplicate_unchanged == 1
+        assert second.source_conflicts == 0
+        assert len(store.fetch_canonical_candles()) == 1
+        assert len(store.fetch_canonical_observations()) == 2
+        assert store.fetch_observation_revisions() == ()
+
+
+@pytest.mark.unit
+def test_snapshot_distinguishes_bod_metadata_revisions_from_market_revisions() -> None:
+    base = ObservationRevisionRecord(
+        revision_id=1,
+        canonical_candle_id=1,
+        prior_source_raw_sha256="a" * 64,
+        prior_source_record_index=0,
+        incoming_source_raw_sha256="b" * 64,
+        incoming_source_record_index=0,
+        provider="upstox",
+        instrument_key=KEY_REL,
+        interval="5m",
+        bar_start_utc="2026-12-07T03:45:00+00:00",
+        normalization_version="1.0",
+        classification="changed_delivery",
+        changed_fields=("cas_eligible_status",),
+        raw_payload_json="{}",
+        raw_file_path="raw/upstox/historical/new.json",
+        manifest_file_path="manifests/new.json",
+        from_date="2026-12-07",
+        to_date="2026-12-07",
+        retrieved_at_utc="2027-01-02T00:00:00+00:00",
+        ingested_at_utc="2027-01-02T00:01:00+00:00",
+    )
+
+    kwargs = {
+        "provider": "upstox",
+        "endpoint_identifier": ENDPOINT,
+        "interval": "5m",
+        "requested_from_date": "2022-01-01",
+        "requested_to_date": "2027-01-01",
+        "cohort": [],
+        "raw_artifact_sha256s": (),
+        "manifest_semantic_sha256s": (),
+        "candles": (),
+    }
+    metadata_snapshot = build_dataset_snapshot(
+        **kwargs,
+        revisions=(base,),
+    )
+    assert metadata_snapshot.payload["observation_revisions_count"] == 1
+    assert metadata_snapshot.payload["observation_metadata_revisions_count"] == 1
+    assert metadata_snapshot.payload["observation_material_revisions_count"] == 0
+    assert not any(
+        reason.startswith("OBSERVATION_REVISIONS_REQUIRE_REVIEW")
+        for reason in metadata_snapshot.payload["snapshot_blocking_reasons"]
+    )
+
+    market_snapshot = build_dataset_snapshot(
+        **kwargs,
+        revisions=(replace(base, changed_fields=("close",)),),
+    )
+    assert market_snapshot.payload["observation_revisions_count"] == 1
+    assert market_snapshot.payload["observation_metadata_revisions_count"] == 0
+    assert market_snapshot.payload["observation_material_revisions_count"] == 1
+    assert "OBSERVATION_REVISIONS_REQUIRE_REVIEW(1)" in (
+        market_snapshot.payload["snapshot_blocking_reasons"]
+    )
+
+
+@pytest.mark.unit
+def test_snapshot_canonical_content_is_independent_of_current_bod_cas_status() -> None:
+    candle = _make_canonical_candle(
+        datetime(2026, 12, 7, 9, 15, tzinfo=IST),
+        cas_status="eligible",
+    )
+    delivery_variant = replace(candle, cas_eligible_status="missing")
+    kwargs = {
+        "provider": "upstox",
+        "endpoint_identifier": ENDPOINT,
+        "interval": "5m",
+        "requested_from_date": "2026-12-07",
+        "requested_to_date": "2026-12-07",
+        "cohort": [{"instrument_key": KEY_REL, "isin": "INE002A01018", "trading_symbol": "RELIANCE"}],
+        "raw_artifact_sha256s": ("a" * 64,),
+        "manifest_semantic_sha256s": ("b" * 64,),
+    }
+    eligible_snapshot = build_dataset_snapshot(**kwargs, candles=(candle,))
+    missing_snapshot = build_dataset_snapshot(**kwargs, candles=(delivery_variant,))
+    assert (
+        eligible_snapshot.payload["canonical_content_sha256"]
+        == missing_snapshot.payload["canonical_content_sha256"]
+    )
+    assert eligible_snapshot.snapshot_id == missing_snapshot.snapshot_id
+
