@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass
 from datetime import date, datetime
+from zoneinfo import ZoneInfo
 
 
 @dataclass(frozen=True)
@@ -91,15 +92,35 @@ class InstrumentLifecycle:
             raise ValueError("Verified InstrumentLifecycle requires a non-empty source reference.")
 
     def is_active_on(self, trading_date: date) -> bool | None:
-        """Return True/False if bounded by verified lifecycle dates, else None."""
+        """Return activity only where verified lifecycle evidence covers the date.
+
+        A delisting date alone cannot establish how early an instrument was listed.
+        When a retrieval timestamp exists, dates after that evidence cut-off are
+        deliberately unassessed rather than presumed active.
+        """
         if not self.verified:
             return None
-        if self.listing_date is not None and trading_date < self.listing_date:
-            return False
         if self.delisting_date is not None and trading_date > self.delisting_date:
             return False
-        if self.listing_date is None and self.delisting_date is None:
+        if self.listing_date is None:
             return None
+        if trading_date < self.listing_date:
+            return False
+        if self.retrieved_at_utc:
+            try:
+                normalized = self.retrieved_at_utc.strip()
+                if normalized.endswith("Z"):
+                    normalized = normalized[:-1] + "+00:00"
+                retrieved = datetime.fromisoformat(normalized)
+                if retrieved.tzinfo is None or retrieved.utcoffset() is None:
+                    return None
+                evidence_through = retrieved.astimezone(
+                    ZoneInfo("Asia/Kolkata")
+                ).date()
+            except (ValueError, TypeError):
+                return None
+            if trading_date > evidence_through:
+                return None
         return True
 
     def to_dict(self) -> dict[str, object]:
