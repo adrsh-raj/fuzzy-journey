@@ -110,11 +110,26 @@ Never report an unrun test as passed. Never weaken or delete a test to achieve a
 
 ## Latest progress
 
-- Baseline code reviewed at PR head `2caa263408deb02378aef5be240c1496b7b38e7e`.
-- Checkpoint document created in commit `b76ded1e35d9bfe6c3d86ded6cad6b1ec4da28aa`.
-- Regression tests added in commits `d584439e1ea06e223e9dd3bbc33de964ae3ad1ca` (completeness contradictions/lifecycle/status) and `fec9d56073ac2cb0dceb179ba54a6e05c9f1867d` (calendar source coverage/schedule-window metadata).
-- The new regression tests are intentionally red against the baseline and must be turned green by the next implementation stages.
-- Verified baseline CI run `53248541190`: Ruff, formatting, MyPy, 288 pytest tests and isolated wheel import all passed.
-- No remediation code changes have been made yet at the time this checkpoint was created.
-- Current PR head after test commits: `fec9d56073ac2cb0dceb179ba54a6e05c9f1867d`.
-- Next action: implement lifecycle and completeness protections, then calendar source/window validation and lifecycle CLI/CAS reporting. Run CI after each coherent batch and update this file with the resulting exact SHA.
+- Current PR head: `f05f4c5f763e0e64219d7c978798ffe25cce09cd` on `fix/e2e-audit-hardening`.
+- PR #8 remains open, Draft and unmerged. Do not merge or mark ready without separate owner authorization.
+- Implemented and committed:
+  - Lifecycle identity/provenance validation and three-state date-boundary handling.
+  - Completeness contradiction accounting for closed dates, lifecycle boundaries, unexpected session-grid bars and blocker-aware `NO_DATA` classification.
+  - Versioned calendar schedule-window validation and actual `resolve_day()` schedule-window use.
+  - Lifecycle JSON CLI input and CSV-only output path.
+  - Separate continuous/CAS completeness counts; unknown historical CAS eligibility remains unassessed.
+  - Completeness report schema version 1.1 and accurately named raw artifact hash field.
+  - Regression tests for verified CAS and unknown CAS eligibility.
+- Exact-head CI run `53253242512` on `2d382f5cd008ab415cefe34750c46044b0fb01b9`:
+  - Ruff lint: PASS.
+  - Ruff format: PASS.
+  - MyPy: PASS.
+  - Pytest: FAIL — 289 passed, 8 failed.
+- Pytest failure groups from run `53253242512`:
+  1. `calendar.py` had uninitialized local `cas_start`/ `cas_end` in the schedule-window resolver. A fail-safe initialization fix was committed as `f05f4c5f763e0e64219d7c978798ffe25cce09cd`.
+  2. Four completeness/status expectations currently return `NOT_ASSESSED` where tests require `INCOMPLETE`; investigate status precedence and ensure confirmed contradictions dominate unassessed calendar/lifecycle evidence.
+  3. The lifecycle identity/boundary test has a missing blocker assertion; inspect the exact fixture and report's lifecycle-key/unknown-boundary path.
+  4. The CSV-only CLI test receives non-JSON stdout; inspect CLI stderr/exit and fix the underlying failure, not the test.
+- A new CI run `53254213351` is in progress for current head `f05f4c5f763e0e64219d7c978798ffe25cce09cd`. It has not yet been verified.
+- Do not claim the remediation is complete. No all-green exact-head CI has been obtained for the current remediation.
+- Next action after reconnect: fetch PR #8 head; inspect run `53254213351`; retrieve full pytest diagnostics; fix remaining status/lifecycle/CLI failures; rerun full CI; then update this checkpoint with exact test totals and wheel/import result.
