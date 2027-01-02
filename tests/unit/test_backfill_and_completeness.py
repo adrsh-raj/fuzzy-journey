@@ -155,6 +155,8 @@ def _verified_snapshot(start: date, end: date, *, complete: bool = True) -> Trad
                 effective_from=start,
                 effective_to=end,
                 source_refs=("synth_cal",),
+                continuous_start=time(9, 15),
+                continuous_end=time(15, 25),
             ),
         ),
         day_rules={
