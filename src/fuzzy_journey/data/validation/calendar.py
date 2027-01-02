@@ -859,7 +859,11 @@ class TradingCalendarSnapshot:
                 source_refs=(),
             )
 
-        if not matching_windows or matching_windows[0].continuous_start is None:
+        if (
+            not matching_windows
+            or matching_windows[0].continuous_start is None
+            or matching_windows[0].continuous_end is None
+        ):
             # Legacy/partial snapshots may still be displayed for diagnostics, but
             # this fallback is never eligible for a COMPLETE calendar claim.
             resolved = resolve_session_schedule(
@@ -892,29 +896,37 @@ class TradingCalendarSnapshot:
             )
 
         window = matching_windows[0]
-        cont_start = window.continuous_start
-        cont_end = window.continuous_end
+        window_continuous_start = window.continuous_start
+        window_continuous_end = window.continuous_end
+        if window_continuous_start is None or window_continuous_end is None:
+            raise CalendarError(
+                f"Schedule window {window.schedule_id!r} is missing continuous bounds."
+            )
+        cont_start = window_continuous_start
+        cont_end = window_continuous_end
         window_cas_start: time | None = None
         window_cas_end: time | None = None
+        cas_continuous_start = window.cas_continuous_start
+        cas_continuous_end = window.cas_continuous_end
         eligibility_status: str
         cas_applicability: str
 
         if trading_date < CAS_INITIAL_EFFECTIVE_DATE:
             eligibility_status = "NOT_APPLICABLE"
             cas_applicability = "pre_cas"
-        elif window.cas_continuous_start is not None and window.cas_continuous_end is not None:
+        elif cas_continuous_start is not None and cas_continuous_end is not None:
             date_confirmed = cas_eligible is not None and (
                 historical_cas_eligibility_confirmed
                 or (cas_eligible_as_of_date is not None and cas_eligible_as_of_date == trading_date)
             )
             if not date_confirmed:
-                cont_start = max(cont_start, window.cas_continuous_start)
-                cont_end = min(cont_end, window.cas_continuous_end)
+                cont_start = max(cont_start, cas_continuous_start)
+                cont_end = min(cont_end, cas_continuous_end)
                 eligibility_status = "NOT_ASSESSED"
                 cas_applicability = "unconfirmed"
             elif cas_eligible:
-                cont_start = window.cas_continuous_start
-                cont_end = window.cas_continuous_end
+                cont_start = cas_continuous_start
+                cont_end = cas_continuous_end
                 if (
                     window.closing_auction_start is not None
                     and window.closing_auction_end is not None
