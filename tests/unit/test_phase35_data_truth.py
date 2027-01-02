@@ -788,9 +788,7 @@ def test_snapshot_canonical_content_is_independent_of_current_bod_cas_status() -
         interval="5m",
         requested_from_date="2026-12-07",
         requested_to_date="2026-12-07",
-        cohort=[
-            {"instrument_key": KEY_REL, "isin": "INE002A01018", "trading_symbol": "RELIANCE"}
-        ],
+        cohort=[{"instrument_key": KEY_REL, "isin": "INE002A01018", "trading_symbol": "RELIANCE"}],
         raw_artifact_sha256s=("a" * 64,),
         manifest_semantic_sha256s=("b" * 64,),
         candles=(delivery_variant,),
