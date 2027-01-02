@@ -480,6 +480,8 @@ def test_completeness_strict_seven_point_gate_and_taxonomy(tmp_path: Path) -> No
     assert inc.missing_expected_bar_count == 1
     assert inc.quarantined_record_count == 1
     assert inc.reason_counts[MissingBarReason.QUARANTINED.value] == 1
+    assert "source_raw_artifact_sha256s" in inc.to_dict()
+    assert "evidence_manifest_hashes" not in inc.to_dict()
 
     # Outside instrument lifetime -> zero expected bars fabricated.
     pre_ipo = evaluate_completeness(
@@ -859,4 +861,18 @@ def test_completeness_accounts_for_closing_auction_bars_separately() -> None:
     assert row.expected_continuous_bars == 11
     assert row.expected_closing_auction_bars == 4
     assert row.missing_closing_auction_bars == 0
+
+    unknown_cas = evaluate_completeness(
+        instrument_key=RELIANCE.instrument_key,
+        interval="5m",
+        from_date=trading_day,
+        to_date=trading_day,
+        candles=tuple(continuous + cas),
+        calendar_snapshot=snapshot,
+        lifecycle=lifecycle,
+        cas_eligible=True,
+    )
+    assert unknown_cas.final_status != "COMPLETE"
+    assert unknown_cas.sessions[0].cas_eligibility_status == "NOT_ASSESSED"
+    assert unknown_cas.expected_closing_auction_bar_count == 0
 
