@@ -138,5 +138,7 @@ Never report an unrun test as passed. Never weaken or delete a test to achieve a
   - Inspected CI run `53254213351`: Ruff lint and format passed; MyPy failed because `cas_start` / `cas_end` were re-annotated in the schedule-window branch (`no-redef`); pytest and wheel checks were skipped.
   - Corrected the duplicate annotations by assigning `None` without re-annotating in `calendar.py`.
   - Fix commit: `708820fe8582bd1f240c299ca3c4e2cd400b132c`.
-  - This commit has not yet been verified by an exact-head CI run. No tests are claimed passed for this commit.
-- Next action: inspect exact-head CI for `708820fe8582bd1f240c299ca3c4e2cd400b132c`; then resolve the remaining previously observed lifecycle/status/CLI regression failures. Keep the PR Draft and unmerged.
+  - Additional targeted fix: lifecycle instrument-key mismatch is now reported before lifecycle provenance validation, so an identity mismatch cannot be hidden by missing provenance fields.
+  - Fix commit: `5d82dc745b154317fd3c1d28c962a7d86bcdbcff`.
+  - Exact-head CI for commits `708820f` and `5d82dc7` has not yet been observed; do not claim validation.
+- Next action: obtain exact-head CI for current branch head `5d82dc745b154317fd3c1d28c962a7d86bcdbcff`; inspect remaining lifecycle/status/CLI failures and resolve them with regression tests. Keep the PR Draft and unmerged.
