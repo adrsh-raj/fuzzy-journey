@@ -1,22 +1,30 @@
 # Phase 4 — Signal Rule Specification (`v0.1.0-draft`, `DRAFT_UNAPPROVED`)
 
 > **WARNING — UNAPPROVED / DISABLED BY DEFAULT:**
-> This document defines the **transparent, rule-based** Phase 4 signal specification and its mandatory fail-closed data-quality firewall (`fuzzy_journey.signals`). **No predictive thresholds are approved or enabled by default.** `default_draft_rule_config()` sets `approval_status="DRAFT_UNAPPROVED"`, `enabled=False`, and every threshold parameter to `None` — returning **`NO TRADE`** (`RULE_CONFIG_UNAPPROVED_DISABLED`) until a founder-approved configuration is explicitly supplied after Data Truth gates pass.
+> This document defines the **transparent, rule-based** Phase 4 signal specification, its mandatory fail-closed data-quality firewall, and its append-only SQLite audit store (`fuzzy_journey.signals`). **No predictive thresholds are approved or enabled by default.** `default_draft_rule_config()` sets `approval_status="DRAFT_UNAPPROVED"`, `enabled=False`, and every threshold parameter to `None` — returning **`NO TRADE`** (`RULE_CONFIG_UNAPPROVED_DISABLED`) until a founder-approved configuration is explicitly supplied after Data Truth gates pass.
 
-- **Schema version:** `SIGNAL_SCHEMA_VERSION = "1.0"`
-- **Engine version:** `SIGNAL_ENGINE_VERSION = "1.0"`
+- **Schema version:** `SIGNAL_SCHEMA_VERSION = "1.1"`
+- **Engine version:** `SIGNAL_ENGINE_VERSION = "1.1"`
 - **Firewall policy version:** `FIREWALL_POLICY_VERSION = "1.0"`
 - **Config-hash version:** `SIGNAL_CONFIG_HASH_VERSION = "1.0"`
+- **Signal store schema version:** `SIGNAL_STORE_SCHEMA_VERSION = "1.0"`
 - **Mode:** Long-only NSE cash equity (`SELL SETUP` is **informational only** — never shorting, never order placement, zero ML).
 
 ---
 
-## 1. Input Contract & Warm-Up
+## 1. Strict 5-Minute Input Contract & Warm-Up
 
-Consumes completed 5-minute `FeatureRecord` snapshots from `fuzzy_journey.features` (`FEATURE_SCHEMA_VERSION = "1.5"`) paired with an explicit `DataQualityContext`:
+Consumes completed 5-minute `FeatureRecord` snapshots from `fuzzy_journey.features` (`FEATURE_SCHEMA_VERSION = "1.5"`) paired with an explicit `DataQualityContext`. `validate_five_minute_bar_contract()` rejects any violation with `SignalInputError` (and `SignalRecord.__post_init__` plus SQLite `CHECK` constraints enforce the same contract):
 
-- **Required warm-up / burn-in:** `record.burn_in_ready == True` (`series_bar_count >= 250` bars for default `FeatureConfig`, ensuring `EMA(50)` seed weight ≤ `0.034%` and `RSI(14)` / `ATR(14)` seed weights < `1e-7`).
-- **Required upstream indicators (when rule is enabled):** `ema_alignment`, `rsi`, `atr_normalized_ema_spread`, `relative_volume_same_slot` (requires ≥ `same_slot_volume_min_sessions = 10` prior sessions at the same IST slot), `session_vwap_proxy` (OHLCV typical-price proxy — **not** transaction-level VWAP), and `close_price` (when `require_price_vs_vwap_proxy=True`).
+- `interval == "5m"` (exact match).
+- `bar_end_utc - bar_start_utc == 300s` (5 minutes exact).
+- `bar_start_utc` aligned to exact 5-minute UTC boundary (`second == 0`, `microsecond == 0`, `minute % 5 == 0`).
+- `available_at_utc == bar_end_utc`.
+- `exchange_local_date` and `exchange_local_time` match `bar_start_utc` converted to `Asia/Kolkata`.
+- `close_price` must be `None` or a finite positive real (`NaN`, `±inf`, `0`, negatives, `bool`, and non-numeric values raise `SignalInputError`).
+- Strictly monotonic `bar_start_utc` per single-instrument engine instance.
+- **Required warm-up / burn-in:** `record.burn_in_ready == True` (`series_bar_count >= 250` bars for default `FeatureConfig`).
+- **Required upstream indicators (when rule is enabled):** `rsi`, `atr_normalized_ema_spread`, and `relative_volume_same_slot`. `ema_alignment` is required **only** when `require_ema_alignment=True`; `session_vwap_proxy` and `close_price` are required **only** when `require_price_vs_vwap_proxy=True`.
 - If any required indicator is `None` (and the firewall passed), the engine outputs **`WAIT`** (`INDICATOR_VALUE_UNAVAILABLE`).
 
 ## 2. Mandatory Fail-Closed Data-Quality Firewall
@@ -41,32 +49,38 @@ Evaluated **before** every rule check (including on `forming` bars). If any chec
 
 No default numeric values are baked in; every threshold below is `None` in `default_draft_rule_config()` and must be explicitly populated in an `APPROVED_FOR_RESEARCH` config:
 
-- **`BUY SETUP`** (all required):
-  1. `ema_alignment == "UP"` (if `require_ema_alignment=True`): `EMA(9) > EMA(20) > EMA(50)`.
+- **`BUY SETUP`** (all enabled predicates required):
+  1. `ema_alignment == "UP"` (only when `require_ema_alignment=True`).
   2. `rsi_long_min <= rsi <= rsi_long_max`.
-  3. `atr_normalized_ema_spread >= min_abs_atr_norm_ema_spread`, where `atr_normalized_ema_spread = (EMA9 - EMA20) / ATR14`.
-  4. `relative_volume_same_slot >= min_relative_volume_same_slot` (prior-session same-IST-slot median baseline; causal).
-  5. `close_price >= session_vwap_proxy` (if `require_price_vs_vwap_proxy=True`).
-- **`SELL SETUP`** (**`informational_only=True` mandatory** in `long_only_cash_mode=True`; mirror predicates):
-  1. `ema_alignment == "DOWN"`.
-  2. `rsi_short_min <= rsi <= rsi_short_max`.
-  3. `atr_normalized_ema_spread <= -min_abs_atr_norm_ema_spread`.
+  3. `atr_normalized_ema_spread >= min_abs_atr_norm_ema_spread`.
   4. `relative_volume_same_slot >= min_relative_volume_same_slot`.
-  5. `close_price <= session_vwap_proxy` (if `require_price_vs_vwap_proxy=True`).
-- **`WAIT`**: Firewall passed, rule enabled & thresholds present, but setup predicates are not satisfied (or required indicators are `None`).
+  5. `close_price >= session_vwap_proxy` (only when `require_price_vs_vwap_proxy=True`).
+- **`SELL SETUP`** (**`informational_only=True` mandatory** in `long_only_cash_mode=True`; mirror predicates).
+- **`WAIT`**: Firewall passed, rule enabled & thresholds present, and either conditions not satisfied, required indicators `None`, or a same-direction setup is already active (continuation deduplication).
 - **`NO TRADE`**: Firewall blocked OR rule disabled/unapproved OR thresholds unspecified.
 
-## 4. Lifecycle States, Invalidation, Expiry & Immutability
+## 4. Active Setup Lifecycle, Signal Identity & Immutability
 
-- **`forming`**: Returned only when `bar_is_closed=False`. Action is restricted to `WAIT` or `NO TRADE` (never `BUY SETUP` / `SELL SETUP`), `is_closed_bar_immutable=False`, and closed-bar engine state is untouched.
-- **`confirmed`**: Emitted only on closed bars (`bar_is_closed=True`), `signal_timestamp_utc == bar_end_utc`, `is_closed_bar_immutable=True`. Never mutated in place.
-- **`invalidated`**: Emitted as a **new immutable ledger event** linked via `supersedes_signal_id` when a subsequent closed bar causes:
-  - firewall failure (`PRIOR_SETUP_INVALIDATED_DQ_FIREWALL`);
-  - `ema_alignment` flip (`PRIOR_SETUP_INVALIDATED_EMA_ALIGNMENT`);
-  - `close_price` crossing the setup's `session_vwap_proxy` anchor (`PRIOR_SETUP_INVALIDATED_BELOW_VWAP_PROXY` / `PRIOR_SETUP_INVALIDATED_ABOVE_VWAP_PROXY`);
-  - `rsi` breaching `rsi_long_min` (for `BUY SETUP`) or `rsi_short_max` (for `SELL SETUP`).
-- **`expired`**: Emitted as a **new immutable ledger event** linked via `supersedes_signal_id` after `expiry_bars` completed bars (default `3`, recorded in `expires_after_bars` and `expires_after_bar_start_utc`).
+- **Single active setup invariant:** At most one active setup (`BUY SETUP` or `SELL SETUP`) may be open per engine instance at any time. An active setup can **never** be silently replaced or orphaned.
+- **Closure priority order** on each subsequent closed bar:
+  1. Firewall failure → `invalidated` (`PRIOR_SETUP_INVALIDATED_DQ_FIREWALL`).
+  2. Enabled rule invalidation condition breached (`ema_alignment` if `require_ema_alignment=True`, `close_price` vs `vwap_anchor` if `require_price_vs_vwap_proxy=True`, or `rsi` breach) → `invalidated`.
+  3. Opposite-direction candidate setup (`SELL SETUP` while `BUY SETUP` active, or vice versa) → `invalidated` (`PRIOR_SETUP_INVALIDATED_OPPOSITE_SETUP`).
+  4. Expiry reached (`bar_idx - opened_bar_index >= expiry_bars` completed evaluated bars; `expires_after_bar_start_utc` is the nominal 5m wall-clock slot assuming contiguous 5m bars) → `expired` (`PRIOR_SETUP_EXPIRED`).
+- **Same-direction continuation / deduplication:** If an active setup is **not** closed and the current closed bar matches the same direction, the engine keeps the original active setup untouched (same anchor and expiry clock) and emits `WAIT` (`ACTIVE_SETUP_CONTINUATION_DEDUPLICATED`, `active_setup_signal_id=<active_id>`, `supersedes_signal_id=None`).
+- **Closing transitions:** `invalidated` and `expired` events carry `supersedes_signal_id=<prior_id>` (and `active_setup_signal_id=None`). Only after closure may a new confirmed setup open on that bar.
+- **`forming` state:** Returned only when `bar_is_closed=False` (`WAIT` or `NO TRADE`, `is_closed_bar_immutable=False`); leaves closed-bar state untouched.
+- **Content-addressed `signal_id`:** SHA-256 over the complete canonical JSON event payload (all immutable fields except `signal_id` itself — including `data_watermark_utc`, `input_dataset_fingerprint`, `input_features` incl. `close_price`, `firewall_passed`, `reason_codes`, `explanation` incl. `blocking_reason_codes`, `invalidation_conditions`, `confidence`, `supersedes_signal_id`, and `active_setup_signal_id`). Verified on every `SignalRecord.__post_init__` with `allow_nan=False`.
 
-## 5. Confidence Policy
+## 5. Durable Append-Only Storage Boundary (`ARCHITECTURE.md` § Phase 4)
+
+- `SignalEngine` remains pure / in-memory and decoupled from disk I/O (matching `FeatureEngine`).
+- Durable append-only audit persistence is implemented separately by `SQLiteSignalStore` (`src/fuzzy_journey/signals/store.py`) behind the `SignalStore` protocol:
+  - Dedicated SQLite database path (never opens or writes canonical candle DBs).
+  - `WAL`, `synchronous=FULL`, `foreign_keys=ON`, `CHECK` constraints (`interval='5m'`, 300s bar duration, `signal_timestamp_utc=bar_end_utc`, lifecycle/firewall invariants), and `BEFORE UPDATE` / `BEFORE DELETE` triggers rejecting mutations on both `signal_runs` and `signal_events`.
+  - Atomic `BEGIN IMMEDIATE` / `COMMIT` / `ROLLBACK` transactions, `dry_run=True` validation without file creation, idempotent duplicate replay, conflict rejection on hash/run collisions, batch linkage validation, and `verify_integrity()`.
+- No Phase 4 CLI runner is wired to private canonical databases while Data Truth remains `BLOCKED`.
+
+## 6. Confidence Policy
 
 `ConfidenceAssessment.value` is strictly `None` (`calibration_status="NOT_CALIBRATED"`) in all Phase 4 rule evaluations. Setting any numeric confidence value without `calibration_status="INDEPENDENTLY_CALIBRATED"` and a non-empty `calibration_ref` raises `ValueError`.

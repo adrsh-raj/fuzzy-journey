@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import hashlib
+import math
+import sqlite3
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
@@ -20,7 +23,10 @@ from fuzzy_journey.signals import (
     DataQualityContext,
     SignalEngine,
     SignalInputError,
+    SignalRecord,
     SignalRuleConfig,
+    SignalStoreError,
+    SQLiteSignalStore,
     compute_replay_digest,
     default_draft_rule_config,
     evaluate_data_quality_firewall,
@@ -461,3 +467,445 @@ def test_deterministic_replay_and_no_lookahead_prefix_invariance() -> None:
     # Prefix invariance: adding future bars never alters earlier emitted closed-bar events.
     prefix = evaluate_signal_batch(feats[:2], dqs[:2], config=cfg, close_prices=closes[:2])
     assert r1.events[: len(prefix.events)] == prefix.events
+
+
+def _assert_no_orphaned_setups(
+    events: tuple[SignalRecord, ...],
+    active_id: str | None,
+) -> None:
+    opened = [
+        e.signal_id
+        for e in events
+        if e.lifecycle_state == "confirmed" and e.action in ("BUY SETUP", "SELL SETUP")
+    ]
+    closed_by: dict[str, list[SignalRecord]] = {}
+    for e in events:
+        if e.lifecycle_state in ("invalidated", "expired"):
+            assert e.supersedes_signal_id is not None
+            closed_by.setdefault(e.supersedes_signal_id, []).append(e)
+    for sid in opened:
+        closers = closed_by.get(sid, [])
+        if sid == active_id:
+            assert closers == [], f"Active setup {sid} should not already be closed."
+        else:
+            assert len(closers) == 1, f"Setup {sid} expected 1 closing event, got {len(closers)}."
+
+
+def test_active_lifecycle_repeated_buy_sell_opposite_and_dq_invalidation() -> None:
+    cfg = _research_config()
+    eng = SignalEngine(config=cfg)
+
+    def _buy_bar(idx: int) -> tuple[FeatureRecord, DataQualityContext]:
+        m_start = idx * 5
+        m_end = m_start + 5
+        return (
+            _make_feature(
+                bar_start=f"2026-07-01T04:{m_start:02d}:00+00:00",
+                bar_end=f"2026-07-01T04:{m_end:02d}:00+00:00",
+                local_time=f"09:{30 + m_start:02d}:00",
+            ),
+            _passing_dq(f"2026-07-01T04:{m_end:02d}:30+00:00"),
+        )
+
+    # Bar 0: opens BUY SETUP (expiry_bars=2).
+    f0, dq0 = _buy_bar(0)
+    buy0 = eng.evaluate_bar(f0, dq0, close_price=105.0)
+    assert buy0.action == "BUY SETUP"
+    active_after_buy0 = eng.active_setup_signal_id
+    assert active_after_buy0 == buy0.signal_id
+
+    # Bar 1: repeated BUY condition -> deduplicated WAIT; active setup NOT replaced.
+    f1, dq1 = _buy_bar(1)
+    cont = eng.evaluate_bar(f1, dq1, close_price=106.0)
+    assert cont.action == "WAIT"
+    assert cont.active_setup_signal_id == buy0.signal_id
+    assert cont.supersedes_signal_id is None
+    assert "ACTIVE_SETUP_CONTINUATION_DEDUPLICATED" in cont.reason_codes
+    active_after_cont = eng.active_setup_signal_id
+    assert active_after_cont == buy0.signal_id
+
+    # Bar 2: buy0 expires (2 completed bars elapsed), THEN fresh BUY opens cleanly.
+    f2, dq2 = _buy_bar(2)
+    buy2 = eng.evaluate_bar(f2, dq2, close_price=107.0)
+    exp_evts = [e for e in eng.events if e.supersedes_signal_id == buy0.signal_id]
+    assert len(exp_evts) == 1
+    assert exp_evts[0].lifecycle_state == "expired"
+    assert buy2.action == "BUY SETUP"
+    assert buy2.signal_id != buy0.signal_id
+    active_after_buy2 = eng.active_setup_signal_id
+    assert active_after_buy2 == buy2.signal_id
+
+    # Bar 3: DQ failure closes buy2 via PRIOR_SETUP_INVALIDATED_DQ_FIREWALL + primary NO TRADE.
+    f3, dq3 = _buy_bar(3)
+    nt = eng.evaluate_bar(
+        f3,
+        replace(dq3, data_truth_gate_status="BLOCKED"),
+        close_price=107.0,
+    )
+    assert nt.action == "NO TRADE"
+    assert "DQ_DATA_TRUTH_GATE_BLOCKED" in nt.reason_codes
+    active_after_dq = eng.active_setup_signal_id
+    assert active_after_dq is None
+    inv_dq = [e for e in eng.events if e.supersedes_signal_id == buy2.signal_id]
+    assert len(inv_dq) == 1
+    assert inv_dq[0].lifecycle_state == "invalidated"
+    assert "PRIOR_SETUP_INVALIDATED_DQ_FIREWALL" in inv_dq[0].reason_codes
+    _assert_no_orphaned_setups(eng.events, active_after_dq)
+
+    # Repeated SELL SETUP deduplication + expiry.
+    eng_sell = SignalEngine(config=cfg)
+    s0 = _make_feature(
+        bar_start="2026-07-01T04:00:00+00:00",
+        bar_end="2026-07-01T04:05:00+00:00",
+        local_time="09:30:00",
+        ema_alignment="DOWN",
+        rsi=40.0,
+        ema_spread=-0.5,
+    )
+    s1 = _make_feature(
+        bar_start="2026-07-01T04:05:00+00:00",
+        bar_end="2026-07-01T04:10:00+00:00",
+        local_time="09:35:00",
+        ema_alignment="DOWN",
+        rsi=40.0,
+        ema_spread=-0.5,
+    )
+    s2 = _make_feature(
+        bar_start="2026-07-01T04:10:00+00:00",
+        bar_end="2026-07-01T04:15:00+00:00",
+        local_time="09:40:00",
+        ema_alignment="DOWN",
+        rsi=40.0,
+        ema_spread=-0.5,
+    )
+    sell0 = eng_sell.evaluate_bar(s0, _passing_dq("2026-07-01T04:05:30+00:00"), close_price=95.0)
+    sell_cont = eng_sell.evaluate_bar(
+        s1, _passing_dq("2026-07-01T04:10:30+00:00"), close_price=94.0
+    )
+    sell2 = eng_sell.evaluate_bar(s2, _passing_dq("2026-07-01T04:15:30+00:00"), close_price=93.0)
+    assert sell0.action == "SELL SETUP" and sell0.informational_only is True
+    assert sell_cont.action == "WAIT"
+    assert sell_cont.active_setup_signal_id == sell0.signal_id
+    assert "ACTIVE_SETUP_CONTINUATION_DEDUPLICATED" in sell_cont.reason_codes
+    assert sell2.action == "SELL SETUP" and sell2.signal_id != sell0.signal_id
+    _assert_no_orphaned_setups(eng_sell.events, eng_sell.active_setup_signal_id)
+
+    # Opposite setup with optional indicators disabled closes prior setup cleanly.
+    opt_cfg = SignalRuleConfig(
+        rule_id="test_optional_opposite",
+        rule_version="0.0.1-test",
+        approval_status="APPROVED_FOR_RESEARCH",
+        enabled=True,
+        expiry_bars=5,
+        require_ema_alignment=False,
+        require_price_vs_vwap_proxy=False,
+        rsi_long_min=50.0,
+        rsi_long_max=70.0,
+        rsi_short_min=30.0,
+        rsi_short_max=50.0,
+        min_abs_atr_norm_ema_spread=0.25,
+        min_relative_volume_same_slot=1.1,
+    )
+    eng_opp = SignalEngine(config=opt_cfg)
+    ob0 = _make_feature(
+        bar_start="2026-07-01T04:00:00+00:00",
+        bar_end="2026-07-01T04:05:00+00:00",
+        local_time="09:30:00",
+        ema_alignment=None,
+        vwap_proxy=None,
+        rsi=55.0,
+        ema_spread=0.5,
+    )
+    # Boundary RSI=50.0 does NOT breach rsi_long_min=50.0, yet spread=-0.5 triggers SELL SETUP.
+    ob1 = _make_feature(
+        bar_start="2026-07-01T04:05:00+00:00",
+        bar_end="2026-07-01T04:10:00+00:00",
+        local_time="09:35:00",
+        ema_alignment=None,
+        vwap_proxy=None,
+        rsi=50.0,
+        ema_spread=-0.5,
+    )
+    b_open = eng_opp.evaluate_bar(ob0, _passing_dq("2026-07-01T04:05:30+00:00"), close_price=None)
+    s_opp = eng_opp.evaluate_bar(ob1, _passing_dq("2026-07-01T04:10:30+00:00"), close_price=None)
+    assert b_open.action == "BUY SETUP"
+    assert len(b_open.invalidation_conditions) == 1  # RSI only; EMA & VWAP disabled!
+    assert s_opp.action == "SELL SETUP" and s_opp.informational_only is True
+    opp_closers = [e for e in eng_opp.events if e.supersedes_signal_id == b_open.signal_id]
+    assert len(opp_closers) == 1
+    assert "PRIOR_SETUP_INVALIDATED_OPPOSITE_SETUP" in opp_closers[0].reason_codes
+    _assert_no_orphaned_setups(eng_opp.events, eng_opp.active_setup_signal_id)
+
+
+def test_strict_five_minute_contract_and_atomicity_on_invalid_inputs() -> None:
+    cfg = _research_config()
+    eng = SignalEngine(config=cfg)
+    base = _make_feature()
+    seed = eng.evaluate_bar(base, _passing_dq(), close_price=105.0)
+    assert seed.action == "BUY SETUP"
+    snap_events = eng.events
+    snap_active = eng.active_setup_signal_id
+
+    # Helper to construct FeatureRecord mutated past __post_init__ for defense-in-depth checks.
+    def _mutated(**overrides: object) -> FeatureRecord:
+        f = _make_feature(
+            bar_start="2026-07-01T04:05:00+00:00",
+            bar_end="2026-07-01T04:10:00+00:00",
+            local_time="09:35:00",
+        )
+        for k, v in overrides.items():
+            object.__setattr__(f, k, v)
+        return f
+
+    invalid_close_values: list[object] = [
+        math.nan,
+        math.inf,
+        -math.inf,
+        0.0,
+        -1.0,
+        True,
+        False,
+        "100.0",
+    ]
+    valid_next = _make_feature(
+        bar_start="2026-07-01T04:05:00+00:00",
+        bar_end="2026-07-01T04:10:00+00:00",
+        local_time="09:35:00",
+    )
+    dq_next = _passing_dq("2026-07-01T04:10:30+00:00")
+    for bad_close in invalid_close_values:
+        with pytest.raises(SignalInputError, match="close_price"):
+            eng.evaluate_bar(valid_next, dq_next, close_price=bad_close)  # type: ignore[arg-type]
+        assert eng.events == snap_events
+        assert eng.active_setup_signal_id == snap_active
+
+    contract_cases = [
+        ("bad_interval_1m", _mutated(interval="1m"), "interval='5m'"),
+        ("bad_interval_15m", _mutated(interval="15m"), "interval='5m'"),
+        (
+            "bad_duration_4m",
+            _mutated(
+                bar_end_utc="2026-07-01T04:09:00+00:00",
+                available_at_utc="2026-07-01T04:09:00+00:00",
+            ),
+            "300s",
+        ),
+        (
+            "bad_duration_6m",
+            _mutated(
+                bar_end_utc="2026-07-01T04:11:00+00:00",
+                available_at_utc="2026-07-01T04:11:00+00:00",
+            ),
+            "300s",
+        ),
+        (
+            "off_grid",
+            _mutated(
+                bar_start_utc="2026-07-01T04:06:00+00:00",
+                bar_end_utc="2026-07-01T04:11:00+00:00",
+                available_at_utc="2026-07-01T04:11:00+00:00",
+                exchange_local_time="09:36:00",
+            ),
+            "5-minute boundary",
+        ),
+        (
+            "bad_available_at",
+            _mutated(available_at_utc="2026-07-01T04:10:01+00:00"),
+            "available_at_utc",
+        ),
+        ("bad_ist_date", _mutated(exchange_local_date="2026-07-02"), "exchange_local_date"),
+        ("bad_ist_time", _mutated(exchange_local_time="09:40:00"), "exchange_local_time"),
+        ("wrong_inst", _mutated(instrument_key="NSE_EQ|INE040A01034"), "Single-instrument"),
+        ("dup_bar", _make_feature(), "Non-monotonic"),
+        (
+            "earlier_bar",
+            _make_feature(
+                bar_start="2026-07-01T03:55:00+00:00",
+                bar_end="2026-07-01T04:00:00+00:00",
+                local_time="09:25:00",
+            ),
+            "Non-monotonic",
+        ),
+    ]
+    for label, bad_feat, pattern in contract_cases:
+        with pytest.raises(SignalInputError, match=pattern):
+            eng.evaluate_bar(bad_feat, dq_next, close_price=105.0)
+        assert eng.events == snap_events, f"State mutated on {label}"
+        assert eng.active_setup_signal_id == snap_active, f"Active mutated on {label}"
+
+    # Type errors also leave state untouched.
+    with pytest.raises(TypeError):
+        eng.evaluate_bar("not_a_record", dq_next)  # type: ignore[arg-type]
+    with pytest.raises(TypeError):
+        eng.evaluate_bar(valid_next, "not_a_dq")  # type: ignore[arg-type]
+    with pytest.raises(TypeError):
+        eng.evaluate_bar(valid_next, dq_next, bar_is_closed="yes")  # type: ignore[arg-type]
+    assert eng.events == snap_events
+    assert eng.active_setup_signal_id == snap_active
+
+
+def test_signal_id_covers_full_semantic_provenance_and_rejects_tampering() -> None:
+    cfg = _research_config()
+    feat = _make_feature()
+
+    def _eval(dq: DataQualityContext, close_price: float | None) -> SignalRecord:
+        return SignalEngine(config=cfg).evaluate_bar(feat, dq, close_price=close_price)
+
+    base = _eval(_passing_dq("2026-07-01T04:05:30+00:00"), 105.0)
+    base_dup = _eval(_passing_dq("2026-07-01T04:05:30+00:00"), 105.0)
+    assert base.signal_id == base_dup.signal_id
+
+    diff_watermark = _eval(_passing_dq("2026-07-01T04:06:00+00:00"), 105.0)
+    diff_fp = _eval(replace(_passing_dq(), input_dataset_fingerprint="d" * 64), 105.0)
+    diff_close = _eval(_passing_dq(), 106.0)
+    fw_stale = _eval(_passing_dq("2026-07-01T04:20:00+00:00"), 105.0)
+    fw_cal = _eval(replace(_passing_dq(), calendar_status="UNKNOWN"), 105.0)
+
+    ids = {
+        base.signal_id,
+        diff_watermark.signal_id,
+        diff_fp.signal_id,
+        diff_close.signal_id,
+        fw_stale.signal_id,
+        fw_cal.signal_id,
+    }
+    assert len(ids) == 6
+
+    # Direct tampering with signal_id must fail SignalRecord.__post_init__.
+    with pytest.raises(ValueError, match="signal_id mismatch"):
+        replace(base, signal_id="0" * 64)
+    # Invalidated event without supersedes_signal_id must fail.
+    with pytest.raises(ValueError, match="supersedes_signal_id"):
+        replace(base, lifecycle_state="invalidated", supersedes_signal_id=None)
+
+
+def test_sqlite_signal_store_append_only_idempotency_and_integrity(tmp_path: Path) -> None:
+    cfg = _research_config()
+    feats = [
+        _make_feature(
+            bar_start=f"2026-07-01T04:{i * 5:02d}:00+00:00",
+            bar_end=f"2026-07-01T04:{i * 5 + 5:02d}:00+00:00",
+            local_time=f"09:{30 + i * 5:02d}:00",
+        )
+        for i in range(4)
+    ]
+    dqs = [_passing_dq(f"2026-07-01T04:{i * 5 + 5:02d}:30+00:00") for i in range(4)]
+    batch = evaluate_signal_batch(feats, dqs, config=cfg, close_prices=[105.0, 106.0, 107.0, 98.0])
+
+    db_path = tmp_path / "phase4_signals.sqlite3"
+    with SQLiteSignalStore(db_path) as store:
+        dry = store.append_batch(batch, recorded_at_utc="2026-07-01T04:25:00+00:00", dry_run=True)
+        assert dry.dry_run is True
+        assert dry.inserted_events == len(batch.events)
+        assert not db_path.exists()
+
+        first = store.append_batch(batch, recorded_at_utc="2026-07-01T04:25:00+00:00")
+        assert first.inserted_events == len(batch.events)
+        assert first.duplicate_events == 0
+        assert db_path.is_file()
+
+        second = store.append_batch(batch, recorded_at_utc="2026-07-01T04:26:00+00:00")
+        assert second.inserted_events == 0
+        assert second.duplicate_events == len(batch.events)
+        assert second.run_id == first.run_id
+
+        assert store.verify_integrity() == (len(batch.events), 0)
+        loaded = store.list_event_payloads(instrument_key="NSE_EQ|INE002A01018")
+        assert len(loaded) == len(batch.events)
+        assert loaded[0] == batch.events[0].to_dict()
+
+        # Run-id collision with differing digest fails closed.
+        smaller = evaluate_signal_batch(feats[:1], dqs[:1], config=cfg, close_prices=[105.0])
+        with pytest.raises(SignalStoreError, match="Run ID collision"):
+            store.append_batch(
+                smaller,
+                recorded_at_utc="2026-07-01T04:27:00+00:00",
+                run_id=first.run_id,
+            )
+
+        # Replay digest mismatch rolls back atomically.
+        bad_batch = replace(batch, summary=replace(batch.summary, replay_digest="f" * 64))
+        with pytest.raises(SignalStoreError, match="replay_digest mismatch"):
+            store.append_batch(bad_batch, recorded_at_utc="2026-07-01T04:27:00+00:00")
+
+    # SQLite triggers block UPDATE and DELETE directly at the DB layer.
+    raw = sqlite3.connect(str(db_path))
+    try:
+        with pytest.raises(sqlite3.IntegrityError, match="append-only"):
+            raw.execute("UPDATE signal_events SET action = 'WAIT'")
+        with pytest.raises(sqlite3.IntegrityError, match="append-only"):
+            raw.execute("DELETE FROM signal_events")
+        with pytest.raises(sqlite3.IntegrityError, match="append-only"):
+            raw.execute("UPDATE signal_runs SET notes = 'tampered'")
+        with pytest.raises(sqlite3.IntegrityError, match="append-only"):
+            raw.execute("DELETE FROM signal_runs")
+        # Direct SQLite CHECK rejects non-5m interval rows.
+        ev0 = batch.events[0]
+        with pytest.raises(sqlite3.IntegrityError):
+            raw.execute(
+                "INSERT INTO signal_events ("
+                "signal_id, run_id, exchange, segment, instrument_key, trading_symbol, interval, "
+                "bar_start_utc, bar_end_utc, signal_timestamp_utc, data_watermark_utc, "
+                "exchange_local_date, exchange_local_time, action, lifecycle_state, "
+                "informational_only, long_only_cash_mode, is_closed_bar_immutable, rule_id, "
+                "rule_version, rule_approval_status, signal_schema_version, signal_engine_version, "
+                "firewall_policy_version, config_hash, firewall_passed, reason_codes_json, "
+                "input_features_json, invalidation_conditions_json, expires_after_bars, "
+                "expires_after_bar_start_utc, confidence_json, explanation_json, "
+                "input_dataset_fingerprint, supersedes_signal_id, active_setup_signal_id, "
+                "canonical_payload_json"
+                ") VALUES ("
+                "?, ?, 'NSE', 'NSE_EQ', ?, 'RELIANCE', '1m', "
+                "?, ?, ?, ?, '2026-07-01', '09:30:00', 'WAIT', 'confirmed', "
+                "0, 1, 1, 'r', '1', 'APPROVED_FOR_RESEARCH', '1.1', '1.1', '1.0', ?, 1, '[]', "
+                "'{}', '[]', NULL, NULL, '{}', '{}', NULL, NULL, NULL, '{}')",
+                (
+                    "e" * 64,
+                    first.run_id,
+                    ev0.instrument_key,
+                    ev0.bar_start_utc,
+                    ev0.bar_end_utc,
+                    ev0.signal_timestamp_utc,
+                    ev0.data_watermark_utc,
+                    ev0.config_hash,
+                ),
+            )
+    finally:
+        raw.close()
+
+    # Read-only store reads cleanly and refuses appends.
+    with SQLiteSignalStore(db_path, read_only=True) as ro:
+        assert ro.get_event_payload(batch.events[0].signal_id) == batch.events[0].to_dict()
+        with pytest.raises(SignalStoreError, match="read-only"):
+            ro.append_batch(batch, recorded_at_utc="2026-07-01T04:30:00+00:00")
+
+    # Unlinked supersedes_signal_id fails cleanly without creating partial rows.
+    empty_db = tmp_path / "orphan_test.sqlite3"
+    orphan_only = replace(
+        batch,
+        events=(batch.events[2],),  # expired event referencing missing buy0
+        summary=replace(
+            batch.summary,
+            event_count=1,
+            replay_digest=compute_replay_digest((batch.events[2],)),
+        ),
+    )
+    with SQLiteSignalStore(empty_db) as store2:
+        with pytest.raises(SignalStoreError, match="unknown signal_id"):
+            store2.append_batch(orphan_only, recorded_at_utc="2026-07-01T04:30:00+00:00")
+        assert store2.list_event_payloads() == ()
+
+    # Repeated replay and prefix invariance across continuation, expiry, and invalidation.
+    replay_again = evaluate_signal_batch(
+        feats, dqs, config=cfg, close_prices=[105.0, 106.0, 107.0, 98.0]
+    )
+    assert replay_again.summary.replay_digest == batch.summary.replay_digest
+    assert replay_again.events == batch.events
+    for prefix_len in (1, 2, 3):
+        prefix = evaluate_signal_batch(
+            feats[:prefix_len],
+            dqs[:prefix_len],
+            config=cfg,
+            close_prices=[105.0, 106.0, 107.0, 98.0][:prefix_len],
+        )
+        assert batch.events[: len(prefix.events)] == prefix.events

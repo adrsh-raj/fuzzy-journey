@@ -2,24 +2,23 @@
 
 Key guarantees:
 - Transparent configurable rules only (zero ML, zero broker/order execution).
+- Strict 5-minute bar contract (interval, 300s duration, UTC grid, IST date/time).
 - Mandatory fail-closed data-quality firewall runs BEFORE every rule evaluation.
 - Outputs ``BUY SETUP``, ``SELL SETUP`` (informational only in cash long-only mode),
   ``WAIT``, or ``NO TRADE``.
-- Distinguishes ``forming``, ``confirmed``, ``invalidated``, and ``expired`` states;
-  closed-bar signal records are immutable and appended to a replay-verifiable ledger
-  (lifecycle transitions emit new records linked via ``supersedes_signal_id``).
+- Coherent single-active-setup lifecycle with explicit same-direction continuation
+  deduplication (never silently replaces an active setup or orphans prior records).
+- Complete content-addressed ``signal_id`` hashing every immutable event field.
 - ``confidence.value`` is always ``None`` with ``calibration_status='NOT_CALIBRATED'``
   until an independent calibration artifact is explicitly supplied.
 """
 
 from __future__ import annotations
 
-import hashlib
-import json
+import math
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import timedelta
 
 from fuzzy_journey.features.models import FeatureRecord
 from fuzzy_journey.signals.config import (
@@ -31,6 +30,7 @@ from fuzzy_journey.signals.config import (
 )
 from fuzzy_journey.signals.firewall import evaluate_data_quality_firewall
 from fuzzy_journey.signals.models import (
+    REQUIRED_BAR_DURATION,
     ConfidenceAssessment,
     DataQualityContext,
     InvalidationCondition,
@@ -41,8 +41,10 @@ from fuzzy_journey.signals.models import (
     SignalInputError,
     SignalLifecycleState,
     SignalRecord,
+    build_signal_record,
     compute_replay_digest,
     parse_utc_iso_strict,
+    validate_five_minute_bar_contract,
 )
 
 
@@ -53,42 +55,22 @@ class _ActiveSetup:
     opened_bar_index: int
     opened_bar_start_utc: str
     expires_after_bars: int
+    check_ema_alignment: bool
     vwap_anchor: float | None
     rsi_min: float | None
     rsi_max: float | None
 
 
-def _compute_signal_id(
-    *,
-    instrument_key: str,
-    interval: str,
-    bar_start_utc: str,
-    bar_end_utc: str,
-    lifecycle_state: SignalLifecycleState,
-    action: SignalAction,
-    config_hash: str,
-    series_input_digest: str,
-    supersedes_signal_id: str | None,
-) -> str:
-    payload = json.dumps(
-        {
-            "action": action,
-            "bar_end_utc": bar_end_utc,
-            "bar_start_utc": bar_start_utc,
-            "config_hash": config_hash,
-            "instrument_key": instrument_key,
-            "interval": interval,
-            "lifecycle_state": lifecycle_state,
-            "series_input_digest": series_input_digest,
-            "signal_engine_version": SIGNAL_ENGINE_VERSION,
-            "signal_schema_version": SIGNAL_SCHEMA_VERSION,
-            "supersedes_signal_id": supersedes_signal_id,
-        },
-        sort_keys=True,
-        separators=(",", ":"),
-        ensure_ascii=True,
-    )
-    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+@dataclass(frozen=True)
+class _CandidateEval:
+    action: SignalAction
+    reason_codes: tuple[str, ...]
+    evaluated_conditions: tuple[str, ...]
+    invalidation_conditions: tuple[InvalidationCondition, ...]
+    summary_text: str
+    invalidation_summary: str
+    expires_after_bars: int | None
+    expires_after_bar_start_utc: str | None
 
 
 def _snapshot_features(record: FeatureRecord, close_price: float | None) -> dict[str, object]:
@@ -129,7 +111,12 @@ def _snapshot_features(record: FeatureRecord, close_price: float | None) -> dict
 
 
 class SignalEngine:
-    """Atomic, strictly causal Phase 4 rule-based signal engine."""
+    """Atomic, strictly causal Phase 4 rule-based signal engine (in-memory accumulator).
+
+    Durable append-only audit storage is provided separately by
+    :class:`fuzzy_journey.signals.store.SQLiteSignalStore` so the engine stays
+    pure and decoupled from I/O.
+    """
 
     def __init__(self, config: SignalRuleConfig | None = None) -> None:
         self._config = config if config is not None else default_draft_rule_config()
@@ -147,7 +134,7 @@ class SignalEngine:
 
     @property
     def events(self) -> tuple[SignalRecord, ...]:
-        """Immutable append-only ledger of all emitted signal and lifecycle records."""
+        """Immutable append-only in-memory ledger of all emitted records."""
         return self._events
 
     @property
@@ -173,21 +160,10 @@ class SignalEngine:
         expires_after_bar_start_utc: str | None,
         close_price: float | None,
         supersedes_signal_id: str | None = None,
+        active_setup_signal_id: str | None = None,
     ) -> SignalRecord:
         informational_only = action == "SELL SETUP"
-        sig_id = _compute_signal_id(
-            instrument_key=record.instrument_key,
-            interval=record.interval,
-            bar_start_utc=record.bar_start_utc,
-            bar_end_utc=record.bar_end_utc,
-            lifecycle_state=lifecycle_state,
-            action=action,
-            config_hash=self._config.config_hash,
-            series_input_digest=record.series_input_digest,
-            supersedes_signal_id=supersedes_signal_id,
-        )
-        return SignalRecord(
-            signal_id=sig_id,
+        return build_signal_record(
             exchange=record.exchange,
             segment=record.segment,
             instrument_key=record.instrument_key,
@@ -227,6 +203,286 @@ class SignalEngine:
             ),
             input_dataset_fingerprint=dq_context.input_dataset_fingerprint,
             supersedes_signal_id=supersedes_signal_id,
+            active_setup_signal_id=active_setup_signal_id,
+        )
+
+    def _evaluate_candidate(
+        self,
+        *,
+        record: FeatureRecord,
+        bar_start_dt_iso: str,
+        close_f: float | None,
+        firewall_passed: bool,
+        firewall_blocking_codes: tuple[str, ...],
+    ) -> _CandidateEval:
+        bar_start_dt = parse_utc_iso_strict(bar_start_dt_iso, "record.bar_start_utc")
+        if not firewall_passed:
+            return _CandidateEval(
+                action="NO TRADE",
+                reason_codes=firewall_blocking_codes,
+                evaluated_conditions=(),
+                invalidation_conditions=(),
+                summary_text=(
+                    f"Suppressed by data-quality firewall: {', '.join(firewall_blocking_codes)}."
+                ),
+                invalidation_summary="N/A (suppressed by data-quality firewall).",
+                expires_after_bars=None,
+                expires_after_bar_start_utc=None,
+            )
+        if not self._config.enabled or self._config.approval_status != "APPROVED_FOR_RESEARCH":
+            return _CandidateEval(
+                action="NO TRADE",
+                reason_codes=("RULE_CONFIG_UNAPPROVED_DISABLED",),
+                evaluated_conditions=(
+                    f"enabled={self._config.enabled}, "
+                    f"approval_status={self._config.approval_status}",
+                ),
+                invalidation_conditions=(),
+                summary_text=(
+                    "Rule configuration is disabled/unapproved "
+                    "(DRAFT_UNAPPROVED); no setup emitted."
+                ),
+                invalidation_summary="N/A (rule configuration disabled).",
+                expires_after_bars=None,
+                expires_after_bar_start_utc=None,
+            )
+        if not self._config.has_complete_thresholds:
+            return _CandidateEval(
+                action="NO TRADE",
+                reason_codes=("RULE_THRESHOLDS_UNSPECIFIED",),
+                evaluated_conditions=(),
+                invalidation_conditions=(),
+                summary_text="Rule thresholds are unspecified; refusing to invent thresholds.",
+                invalidation_summary="N/A (missing explicit thresholds).",
+                expires_after_bars=None,
+                expires_after_bar_start_utc=None,
+            )
+
+        required_pairs: list[tuple[str, object]] = [
+            ("rsi", record.rsi),
+            ("atr_normalized_ema_spread", record.atr_normalized_ema_spread),
+            ("relative_volume_same_slot", record.relative_volume_same_slot),
+        ]
+        if self._config.require_ema_alignment:
+            required_pairs.append(("ema_alignment", record.ema_alignment))
+        if self._config.require_price_vs_vwap_proxy:
+            required_pairs.append(("session_vwap_proxy", record.session_vwap_proxy))
+            required_pairs.append(("close_price", close_f))
+        missing_ind = [name for name, val in required_pairs if val is None]
+        if missing_ind:
+            return _CandidateEval(
+                action="WAIT",
+                reason_codes=("INDICATOR_VALUE_UNAVAILABLE",),
+                evaluated_conditions=(f"missing_inputs={','.join(missing_ind)}",),
+                invalidation_conditions=(),
+                summary_text=f"WAIT: required inputs unavailable ({', '.join(missing_ind)}).",
+                invalidation_summary="N/A (no setup emitted).",
+                expires_after_bars=None,
+                expires_after_bar_start_utc=None,
+            )
+
+        rsi_val = record.rsi
+        spread_val = record.atr_normalized_ema_spread
+        rvol_val = record.relative_volume_same_slot
+        rsi_long_min = self._config.rsi_long_min
+        rsi_long_max = self._config.rsi_long_max
+        rsi_short_min = self._config.rsi_short_min
+        rsi_short_max = self._config.rsi_short_max
+        min_spread = self._config.min_abs_atr_norm_ema_spread
+        min_rvol = self._config.min_relative_volume_same_slot
+        if (
+            rsi_val is None
+            or spread_val is None
+            or rvol_val is None
+            or rsi_long_min is None
+            or rsi_long_max is None
+            or rsi_short_min is None
+            or rsi_short_max is None
+            or min_spread is None
+            or min_rvol is None
+        ):
+            raise SignalInputError("Invariant violation: validated indicator or threshold is None.")
+
+        vwap_proxy = record.session_vwap_proxy
+        if self._config.require_price_vs_vwap_proxy and (vwap_proxy is None or close_f is None):
+            raise SignalInputError("Invariant violation: required VWAP proxy or close is None.")
+
+        rvol_ok = rvol_val >= min_rvol
+        long_align = (not self._config.require_ema_alignment) or record.ema_alignment == "UP"
+        short_align = (not self._config.require_ema_alignment) or record.ema_alignment == "DOWN"
+        long_rsi = rsi_long_min <= rsi_val <= rsi_long_max
+        short_rsi = rsi_short_min <= rsi_val <= rsi_short_max
+        long_spread = spread_val >= min_spread
+        short_spread = spread_val <= -min_spread
+        long_vwap = (
+            True
+            if (not self._config.require_price_vs_vwap_proxy)
+            else (close_f is not None and vwap_proxy is not None and close_f >= vwap_proxy)
+        )
+        short_vwap = (
+            True
+            if (not self._config.require_price_vs_vwap_proxy)
+            else (close_f is not None and vwap_proxy is not None and close_f <= vwap_proxy)
+        )
+
+        eval_conds = (
+            f"rvol_same_slot={rvol_val:.4f} >= {min_rvol}: {rvol_ok}",
+            (
+                f"ema_alignment={record.ema_alignment} "
+                f"(required={self._config.require_ema_alignment}, "
+                f"long_ok={long_align}, short_ok={short_align})"
+            ),
+            f"rsi={rsi_val:.4f} (long_ok={long_rsi}, short_ok={short_rsi})",
+            (
+                f"atr_norm_ema_spread={spread_val:.4f} "
+                f"(long_ok={long_spread}, short_ok={short_spread})"
+            ),
+            (
+                f"price_vs_vwap_proxy (required={self._config.require_price_vs_vwap_proxy}, "
+                f"long_ok={long_vwap}, short_ok={short_vwap})"
+            ),
+        )
+
+        if rvol_ok and long_align and long_rsi and long_spread and long_vwap:
+            reasons: list[str] = [
+                "RULE_RSI_IN_LONG_BAND",
+                "RULE_EMA_SPREAD_POSITIVE",
+                "RULE_SAME_SLOT_RVOL_CONFIRMED",
+            ]
+            invs: list[InvalidationCondition] = []
+            summary_parts: list[str] = []
+            if self._config.require_ema_alignment:
+                reasons.append("RULE_EMA_ALIGNED_UP")
+                invs.append(
+                    InvalidationCondition(
+                        code="PRIOR_SETUP_INVALIDATED_EMA_ALIGNMENT",
+                        metric="ema_alignment",
+                        operator="!=",
+                        threshold="UP",
+                        description="Trend alignment no longer UP.",
+                    )
+                )
+                summary_parts.append("EMA!=UP")
+            if self._config.require_price_vs_vwap_proxy and vwap_proxy is not None:
+                reasons.append("RULE_PRICE_AT_OR_ABOVE_VWAP_PROXY")
+                invs.append(
+                    InvalidationCondition(
+                        code="PRIOR_SETUP_INVALIDATED_BELOW_VWAP_PROXY",
+                        metric="close_price",
+                        operator="<",
+                        threshold=f"{vwap_proxy:.4f}",
+                        description="Completed bar close drops below setup session VWAP proxy.",
+                    )
+                )
+                summary_parts.append(f"close<{vwap_proxy:.4f}")
+            invs.append(
+                InvalidationCondition(
+                    code="PRIOR_SETUP_INVALIDATED_RSI_BREACH",
+                    metric="rsi",
+                    operator="<",
+                    threshold=f"{rsi_long_min}",
+                    description="RSI drops below configured long floor.",
+                )
+            )
+            summary_parts.append(f"RSI<{rsi_long_min}")
+            exp_bars = self._config.expiry_bars
+            exp_utc = (bar_start_dt + REQUIRED_BAR_DURATION * exp_bars).isoformat()
+            return _CandidateEval(
+                action="BUY SETUP",
+                reason_codes=tuple(reasons),
+                evaluated_conditions=eval_conds,
+                invalidation_conditions=tuple(invs),
+                summary_text=(
+                    f"Confirmed BUY SETUP on {record.trading_symbol or record.instrument_key} "
+                    f"at {record.exchange_local_date} {record.exchange_local_time} IST."
+                ),
+                invalidation_summary=(
+                    f"Invalidated on {', '.join(summary_parts)}, "
+                    f"opposite setup, DQ failure, or expiry after {exp_bars} completed bars."
+                ),
+                expires_after_bars=exp_bars,
+                expires_after_bar_start_utc=exp_utc,
+            )
+
+        if (
+            self._config.allow_sell_setup_informational
+            and rvol_ok
+            and short_align
+            and short_rsi
+            and short_spread
+            and short_vwap
+        ):
+            reasons = [
+                "RULE_RSI_IN_SHORT_BAND",
+                "RULE_EMA_SPREAD_NEGATIVE",
+                "RULE_SAME_SLOT_RVOL_CONFIRMED",
+                "SELL_SETUP_INFORMATIONAL_ONLY",
+            ]
+            invs = []
+            summary_parts = []
+            if self._config.require_ema_alignment:
+                reasons.append("RULE_EMA_ALIGNED_DOWN")
+                invs.append(
+                    InvalidationCondition(
+                        code="PRIOR_SETUP_INVALIDATED_EMA_ALIGNMENT",
+                        metric="ema_alignment",
+                        operator="!=",
+                        threshold="DOWN",
+                        description="Trend alignment no longer DOWN.",
+                    )
+                )
+                summary_parts.append("EMA!=DOWN")
+            if self._config.require_price_vs_vwap_proxy and vwap_proxy is not None:
+                reasons.append("RULE_PRICE_AT_OR_BELOW_VWAP_PROXY")
+                invs.append(
+                    InvalidationCondition(
+                        code="PRIOR_SETUP_INVALIDATED_ABOVE_VWAP_PROXY",
+                        metric="close_price",
+                        operator=">",
+                        threshold=f"{vwap_proxy:.4f}",
+                        description="Completed bar close rises above setup session VWAP proxy.",
+                    )
+                )
+                summary_parts.append(f"close>{vwap_proxy:.4f}")
+            invs.append(
+                InvalidationCondition(
+                    code="PRIOR_SETUP_INVALIDATED_RSI_BREACH",
+                    metric="rsi",
+                    operator=">",
+                    threshold=f"{rsi_short_max}",
+                    description="RSI rises above configured short ceiling.",
+                )
+            )
+            summary_parts.append(f"RSI>{rsi_short_max}")
+            exp_bars = self._config.expiry_bars
+            exp_utc = (bar_start_dt + REQUIRED_BAR_DURATION * exp_bars).isoformat()
+            return _CandidateEval(
+                action="SELL SETUP",
+                reason_codes=tuple(reasons),
+                evaluated_conditions=eval_conds,
+                invalidation_conditions=tuple(invs),
+                summary_text=(
+                    f"Confirmed informational-only SELL SETUP on "
+                    f"{record.trading_symbol or record.instrument_key} "
+                    f"at {record.exchange_local_date} {record.exchange_local_time} IST."
+                ),
+                invalidation_summary=(
+                    f"Invalidated on {', '.join(summary_parts)}, "
+                    f"opposite setup, DQ failure, or expiry after {exp_bars} completed bars."
+                ),
+                expires_after_bars=exp_bars,
+                expires_after_bar_start_utc=exp_utc,
+            )
+
+        return _CandidateEval(
+            action="WAIT",
+            reason_codes=("RULE_CONDITIONS_NOT_MET",),
+            evaluated_conditions=eval_conds,
+            invalidation_conditions=(),
+            summary_text="WAIT: data-quality checks passed, rule conditions not satisfied.",
+            invalidation_summary="N/A (no setup emitted).",
+            expires_after_bars=None,
+            expires_after_bar_start_utc=None,
         )
 
     def _check_prior_setup_lifecycle(
@@ -237,6 +493,7 @@ class SignalEngine:
         record: FeatureRecord,
         close_price: float | None,
         firewall_passed: bool,
+        candidate_action: SignalAction,
     ) -> tuple[SignalLifecycleState | None, tuple[str, ...], str]:
         if not firewall_passed:
             return (
@@ -245,7 +502,11 @@ class SignalEngine:
                 "Prior setup invalidated because current bar failed data-quality firewall.",
             )
         if active.action == "BUY SETUP":
-            if record.ema_alignment is not None and record.ema_alignment != "UP":
+            if (
+                active.check_ema_alignment
+                and record.ema_alignment is not None
+                and record.ema_alignment != "UP"
+            ):
                 return (
                     "invalidated",
                     ("PRIOR_SETUP_INVALIDATED_EMA_ALIGNMENT",),
@@ -273,7 +534,11 @@ class SignalEngine:
                     f"BUY SETUP invalidated: rsi {record.rsi} < rsi_long_min {active.rsi_min}.",
                 )
         elif active.action == "SELL SETUP":
-            if record.ema_alignment is not None and record.ema_alignment != "DOWN":
+            if (
+                active.check_ema_alignment
+                and record.ema_alignment is not None
+                and record.ema_alignment != "DOWN"
+            ):
                 return (
                     "invalidated",
                     ("PRIOR_SETUP_INVALIDATED_EMA_ALIGNMENT",),
@@ -300,6 +565,12 @@ class SignalEngine:
                     ("PRIOR_SETUP_INVALIDATED_RSI_BREACH",),
                     f"SELL SETUP invalidated: rsi {record.rsi} > rsi_short_max {active.rsi_max}.",
                 )
+        if candidate_action in ("BUY SETUP", "SELL SETUP") and candidate_action != active.action:
+            return (
+                "invalidated",
+                ("PRIOR_SETUP_INVALIDATED_OPPOSITE_SETUP",),
+                f"Prior {active.action} invalidated by opposite {candidate_action}.",
+            )
         if bar_idx - active.opened_bar_index >= active.expires_after_bars:
             return (
                 "expired",
@@ -316,12 +587,13 @@ class SignalEngine:
         bar_is_closed: bool = True,
         close_price: float | None = None,
     ) -> SignalRecord:
-        """Evaluate one causal feature bar atomically; return the primary ``SignalRecord``.
+        """Evaluate one causal 5-minute feature bar atomically.
 
         - When ``bar_is_closed=False``, emits a non-immutable ``forming`` record
           (strictly ``WAIT`` or ``NO TRADE``) without mutating closed-bar state.
-        - When ``bar_is_closed=True``, computes any lifecycle transition for the prior
-          active setup plus the new immutable closed-bar record, and commits atomically.
+        - When ``bar_is_closed=True``, resolves any prior active setup lifecycle
+          transition (or explicit same-direction continuation deduplication) plus the
+          new immutable closed-bar record, and commits atomically.
         """
         if not isinstance(record, FeatureRecord):
             raise TypeError(f"record must be FeatureRecord (got {type(record).__name__}).")
@@ -331,22 +603,33 @@ class SignalEngine:
             )
         if not isinstance(bar_is_closed, bool):
             raise TypeError("bar_is_closed must be an actual bool.")
-        if close_price is not None and (
-            isinstance(close_price, bool)
-            or not isinstance(close_price, (int, float))
-            or close_price <= 0.0
-        ):
-            raise SignalInputError(
-                f"close_price must be a positive number or None (got {close_price!r})."
-            )
-        close_f = float(close_price) if close_price is not None else None
+        close_f: float | None = None
+        if close_price is not None:
+            if isinstance(close_price, bool) or not isinstance(close_price, (int, float)):
+                raise SignalInputError(
+                    f"close_price must be a finite positive number or None (got {close_price!r})."
+                )
+            parsed_close = float(close_price)
+            if not math.isfinite(parsed_close) or parsed_close <= 0.0:
+                raise SignalInputError(
+                    f"close_price must be a finite positive number or None (got {close_price!r})."
+                )
+            close_f = parsed_close
+
+        bar_start_dt, _ = validate_five_minute_bar_contract(
+            interval=record.interval,
+            bar_start_utc=record.bar_start_utc,
+            bar_end_utc=record.bar_end_utc,
+            available_at_utc=record.available_at_utc,
+            exchange_local_date=record.exchange_local_date,
+            exchange_local_time=record.exchange_local_time,
+        )
 
         if self._instrument_key is not None and record.instrument_key != self._instrument_key:
             raise SignalInputError(
                 f"Single-instrument engine expected {self._instrument_key!r}, "
                 f"got {record.instrument_key!r}."
             )
-        bar_start_dt = parse_utc_iso_strict(record.bar_start_utc, "record.bar_start_utc")
         if self._last_bar_start_utc is not None:
             prev_dt = parse_utc_iso_strict(self._last_bar_start_utc, "last_bar_start_utc")
             if bar_start_dt <= prev_dt:
@@ -380,20 +663,33 @@ class SignalEngine:
                 expires_after_bars=None,
                 expires_after_bar_start_utc=None,
                 close_price=close_f,
+                active_setup_signal_id=(
+                    self._active_setup.signal_id if self._active_setup is not None else None
+                ),
             )
 
-        # Stage all closed-bar transitions before committing atomically.
         next_bar_idx = self._closed_bar_index + 1
         staged_events: list[SignalRecord] = []
-        next_active = self._active_setup
+        prior_active = self._active_setup
+        next_active = prior_active
 
-        if self._active_setup is not None:
+        # Compute candidate evaluation before closing or deduplicating any active setup.
+        candidate = self._evaluate_candidate(
+            record=record,
+            bar_start_dt_iso=record.bar_start_utc,
+            close_f=close_f,
+            firewall_passed=fw.passed,
+            firewall_blocking_codes=fw.blocking_codes,
+        )
+
+        if prior_active is not None:
             trans_state, trans_codes, trans_summary = self._check_prior_setup_lifecycle(
-                active=self._active_setup,
+                active=prior_active,
                 bar_idx=next_bar_idx,
                 record=record,
                 close_price=close_f,
                 firewall_passed=fw.passed,
+                candidate_action=candidate.action,
             )
             if trans_state is not None:
                 trans_action: SignalAction = "NO TRADE" if not fw.passed else "WAIT"
@@ -414,256 +710,110 @@ class SignalEngine:
                         expires_after_bars=None,
                         expires_after_bar_start_utc=None,
                         close_price=close_f,
-                        supersedes_signal_id=self._active_setup.signal_id,
+                        supersedes_signal_id=prior_active.signal_id,
                     )
                 )
                 next_active = None
 
-        # Evaluate primary closed-bar action.
-        inv_conds: tuple[InvalidationCondition, ...] = ()
-        exp_bars: int | None = None
-        exp_utc: str | None = None
-        eval_conds: list[str] = []
-        primary_codes: list[str] = []
-
-        if not fw.passed:
-            action: SignalAction = "NO TRADE"
-            primary_codes.extend(fw.blocking_codes)
-            summary_text = f"Suppressed by data-quality firewall: {', '.join(fw.blocking_codes)}."
-            inv_summary = "N/A (suppressed by data-quality firewall)."
-        elif not self._config.enabled or self._config.approval_status != "APPROVED_FOR_RESEARCH":
-            action = "NO TRADE"
-            primary_codes.append("RULE_CONFIG_UNAPPROVED_DISABLED")
-            eval_conds.append(
-                f"enabled={self._config.enabled}, approval_status={self._config.approval_status}"
+        # Explicit same-direction continuation / deduplication (never silently replace active!).
+        if next_active is not None and candidate.action == next_active.action:
+            primary = self._build_record(
+                record=record,
+                dq_context=dq_context,
+                action="WAIT",
+                lifecycle_state="confirmed",
+                firewall_passed=fw.passed,
+                reason_codes=("ACTIVE_SETUP_CONTINUATION_DEDUPLICATED", *candidate.reason_codes),
+                evaluated_conditions=(
+                    f"active_setup_signal_id={next_active.signal_id} ({next_active.action})",
+                    *candidate.evaluated_conditions,
+                ),
+                blocking_codes=fw.blocking_codes,
+                invalidation_conditions=(),
+                summary_text=(
+                    f"WAIT (continuation deduplicated): {next_active.action} "
+                    f"{next_active.signal_id[:12]} remains active."
+                ),
+                dq_summary=fw.summary,
+                invalidation_summary=(
+                    f"Active setup {next_active.signal_id[:12]} governs invalidation and expiry."
+                ),
+                expires_after_bars=None,
+                expires_after_bar_start_utc=None,
+                close_price=close_f,
+                active_setup_signal_id=next_active.signal_id,
             )
-            summary_text = (
-                "Rule configuration is disabled/unapproved (DRAFT_UNAPPROVED); no setup emitted."
+        elif next_active is not None:
+            primary = self._build_record(
+                record=record,
+                dq_context=dq_context,
+                action=candidate.action,
+                lifecycle_state="confirmed",
+                firewall_passed=fw.passed,
+                reason_codes=candidate.reason_codes,
+                evaluated_conditions=candidate.evaluated_conditions,
+                blocking_codes=fw.blocking_codes,
+                invalidation_conditions=candidate.invalidation_conditions,
+                summary_text=candidate.summary_text,
+                dq_summary=fw.summary,
+                invalidation_summary=candidate.invalidation_summary,
+                expires_after_bars=candidate.expires_after_bars,
+                expires_after_bar_start_utc=candidate.expires_after_bar_start_utc,
+                close_price=close_f,
+                active_setup_signal_id=next_active.signal_id,
             )
-            inv_summary = "N/A (rule configuration disabled)."
-        elif not self._config.has_complete_thresholds:
-            action = "NO TRADE"
-            primary_codes.append("RULE_THRESHOLDS_UNSPECIFIED")
-            summary_text = "Rule thresholds are unspecified; refusing to invent trading thresholds."
-            inv_summary = "N/A (missing explicit thresholds)."
         else:
-            missing_ind = [
-                name
-                for name, val in (
-                    ("ema_alignment", record.ema_alignment),
-                    ("rsi", record.rsi),
-                    ("atr_normalized_ema_spread", record.atr_normalized_ema_spread),
-                    ("relative_volume_same_slot", record.relative_volume_same_slot),
-                    ("session_vwap_proxy", record.session_vwap_proxy),
-                )
-                if val is None
-            ]
-            if self._config.require_price_vs_vwap_proxy and close_f is None:
-                missing_ind.append("close_price")
-            if missing_ind:
-                action = "WAIT"
-                primary_codes.append("INDICATOR_VALUE_UNAVAILABLE")
-                eval_conds.append(f"missing_inputs={','.join(missing_ind)}")
-                summary_text = f"WAIT: required inputs unavailable ({', '.join(missing_ind)})."
-                inv_summary = "N/A (no setup emitted)."
-            else:
-                rsi_val = record.rsi
-                spread_val = record.atr_normalized_ema_spread
-                rvol_val = record.relative_volume_same_slot
-                vwap_proxy = record.session_vwap_proxy
-                rsi_long_min = self._config.rsi_long_min
-                rsi_long_max = self._config.rsi_long_max
-                rsi_short_min = self._config.rsi_short_min
-                rsi_short_max = self._config.rsi_short_max
-                min_spread = self._config.min_abs_atr_norm_ema_spread
-                min_rvol = self._config.min_relative_volume_same_slot
-                if (
-                    rsi_val is None
-                    or spread_val is None
-                    or rvol_val is None
-                    or vwap_proxy is None
-                    or rsi_long_min is None
-                    or rsi_long_max is None
-                    or rsi_short_min is None
-                    or rsi_short_max is None
-                    or min_spread is None
-                    or min_rvol is None
-                ):
-                    raise SignalInputError(
-                        "Invariant violation: validated indicator or threshold is None."
-                    )
-
-                rvol_ok = rvol_val >= min_rvol
-                eval_conds.append(f"rvol_same_slot={rvol_val:.4f} >= {min_rvol}: {rvol_ok}")
-                long_align = (
-                    not self._config.require_ema_alignment
-                ) or record.ema_alignment == "UP"
-                short_align = (
-                    not self._config.require_ema_alignment
-                ) or record.ema_alignment == "DOWN"
-                long_rsi = rsi_long_min <= rsi_val <= rsi_long_max
-                short_rsi = rsi_short_min <= rsi_val <= rsi_short_max
-                long_spread = spread_val >= min_spread
-                short_spread = spread_val <= -min_spread
-                long_vwap = (
-                    True
-                    if (not self._config.require_price_vs_vwap_proxy or close_f is None)
-                    else close_f >= vwap_proxy
-                )
-                short_vwap = (
-                    True
-                    if (not self._config.require_price_vs_vwap_proxy or close_f is None)
-                    else close_f <= vwap_proxy
-                )
-                eval_conds.extend(
-                    [
-                        f"ema_alignment={record.ema_alignment} "
-                        f"(long_ok={long_align}, short_ok={short_align})",
-                        f"rsi={rsi_val:.4f} (long_ok={long_rsi}, short_ok={short_rsi})",
-                        f"atr_norm_ema_spread={spread_val:.4f} "
-                        f"(long_ok={long_spread}, short_ok={short_spread})",
-                        f"price_vs_vwap_proxy (long_ok={long_vwap}, short_ok={short_vwap})",
-                    ]
+            primary = self._build_record(
+                record=record,
+                dq_context=dq_context,
+                action=candidate.action,
+                lifecycle_state="confirmed",
+                firewall_passed=fw.passed,
+                reason_codes=candidate.reason_codes,
+                evaluated_conditions=candidate.evaluated_conditions,
+                blocking_codes=fw.blocking_codes,
+                invalidation_conditions=candidate.invalidation_conditions,
+                summary_text=candidate.summary_text,
+                dq_summary=fw.summary,
+                invalidation_summary=candidate.invalidation_summary,
+                expires_after_bars=candidate.expires_after_bars,
+                expires_after_bar_start_utc=candidate.expires_after_bar_start_utc,
+                close_price=close_f,
+            )
+            if candidate.action in ("BUY SETUP", "SELL SETUP"):
+                next_active = _ActiveSetup(
+                    signal_id=primary.signal_id,
+                    action=candidate.action,
+                    opened_bar_index=next_bar_idx,
+                    opened_bar_start_utc=record.bar_start_utc,
+                    expires_after_bars=self._config.expiry_bars,
+                    check_ema_alignment=self._config.require_ema_alignment,
+                    vwap_anchor=(
+                        record.session_vwap_proxy
+                        if self._config.require_price_vs_vwap_proxy
+                        else None
+                    ),
+                    rsi_min=self._config.rsi_long_min,
+                    rsi_max=self._config.rsi_short_max,
                 )
 
-                if rvol_ok and long_align and long_rsi and long_spread and long_vwap:
-                    action = "BUY SETUP"
-                    primary_codes.extend(
-                        [
-                            "RULE_EMA_ALIGNED_UP",
-                            "RULE_RSI_IN_LONG_BAND",
-                            "RULE_EMA_SPREAD_POSITIVE",
-                            "RULE_SAME_SLOT_RVOL_CONFIRMED",
-                        ]
-                    )
-                    if self._config.require_price_vs_vwap_proxy:
-                        primary_codes.append("RULE_PRICE_AT_OR_ABOVE_VWAP_PROXY")
-                    inv_conds = (
-                        InvalidationCondition(
-                            code="PRIOR_SETUP_INVALIDATED_EMA_ALIGNMENT",
-                            metric="ema_alignment",
-                            operator="!=",
-                            threshold="UP",
-                            description="Trend alignment no longer UP.",
-                        ),
-                        InvalidationCondition(
-                            code="PRIOR_SETUP_INVALIDATED_BELOW_VWAP_PROXY",
-                            metric="close_price",
-                            operator="<",
-                            threshold=f"{vwap_proxy:.4f}",
-                            description="Completed bar close drops below setup session VWAP proxy.",
-                        ),
-                        InvalidationCondition(
-                            code="PRIOR_SETUP_INVALIDATED_RSI_BREACH",
-                            metric="rsi",
-                            operator="<",
-                            threshold=f"{rsi_long_min}",
-                            description="RSI drops below configured long floor.",
-                        ),
-                    )
-                    exp_bars = self._config.expiry_bars
-                    exp_utc = (bar_start_dt + timedelta(minutes=5 * exp_bars)).isoformat()
-                    summary_text = (
-                        f"Confirmed BUY SETUP on {record.trading_symbol or record.instrument_key} "
-                        f"at {record.exchange_local_date} {record.exchange_local_time} IST."
-                    )
-                    inv_summary = (
-                        f"Invalidated on EMA!=UP, close<{vwap_proxy:.4f}, "
-                        f"RSI<{rsi_long_min}, DQ failure, or expiry after {exp_bars} bars."
-                    )
-                elif (
-                    self._config.allow_sell_setup_informational
-                    and rvol_ok
-                    and short_align
-                    and short_rsi
-                    and short_spread
-                    and short_vwap
-                ):
-                    action = "SELL SETUP"
-                    primary_codes.extend(
-                        [
-                            "RULE_EMA_ALIGNED_DOWN",
-                            "RULE_RSI_IN_SHORT_BAND",
-                            "RULE_EMA_SPREAD_NEGATIVE",
-                            "RULE_SAME_SLOT_RVOL_CONFIRMED",
-                            "SELL_SETUP_INFORMATIONAL_ONLY",
-                        ]
-                    )
-                    if self._config.require_price_vs_vwap_proxy:
-                        primary_codes.append("RULE_PRICE_AT_OR_BELOW_VWAP_PROXY")
-                    inv_conds = (
-                        InvalidationCondition(
-                            code="PRIOR_SETUP_INVALIDATED_EMA_ALIGNMENT",
-                            metric="ema_alignment",
-                            operator="!=",
-                            threshold="DOWN",
-                            description="Trend alignment no longer DOWN.",
-                        ),
-                        InvalidationCondition(
-                            code="PRIOR_SETUP_INVALIDATED_ABOVE_VWAP_PROXY",
-                            metric="close_price",
-                            operator=">",
-                            threshold=f"{vwap_proxy:.4f}",
-                            description="Completed bar close rises above setup session VWAP proxy.",
-                        ),
-                        InvalidationCondition(
-                            code="PRIOR_SETUP_INVALIDATED_RSI_BREACH",
-                            metric="rsi",
-                            operator=">",
-                            threshold=f"{rsi_short_max}",
-                            description="RSI rises above configured short ceiling.",
-                        ),
-                    )
-                    exp_bars = self._config.expiry_bars
-                    exp_utc = (bar_start_dt + timedelta(minutes=5 * exp_bars)).isoformat()
-                    summary_text = (
-                        f"Confirmed informational-only SELL SETUP on "
-                        f"{record.trading_symbol or record.instrument_key} "
-                        f"at {record.exchange_local_date} {record.exchange_local_time} IST."
-                    )
-                    inv_summary = (
-                        f"Invalidated on EMA!=DOWN, close>{vwap_proxy:.4f}, "
-                        f"RSI>{rsi_short_max}, DQ failure, or expiry after {exp_bars} bars."
-                    )
-                else:
-                    action = "WAIT"
-                    primary_codes.append("RULE_CONDITIONS_NOT_MET")
-                    summary_text = (
-                        "WAIT: data-quality checks passed, rule conditions not satisfied."
-                    )
-                    inv_summary = "N/A (no setup emitted)."
-
-        primary = self._build_record(
-            record=record,
-            dq_context=dq_context,
-            action=action,
-            lifecycle_state="confirmed",
-            firewall_passed=fw.passed,
-            reason_codes=tuple(primary_codes),
-            evaluated_conditions=tuple(eval_conds),
-            blocking_codes=fw.blocking_codes,
-            invalidation_conditions=inv_conds,
-            summary_text=summary_text,
-            dq_summary=fw.summary,
-            invalidation_summary=inv_summary,
-            expires_after_bars=exp_bars,
-            expires_after_bar_start_utc=exp_utc,
-            close_price=close_f,
-        )
-        staged_events.append(primary)
-        if action in ("BUY SETUP", "SELL SETUP"):
-            next_active = _ActiveSetup(
-                signal_id=primary.signal_id,
-                action=action,
-                opened_bar_index=next_bar_idx,
-                opened_bar_start_utc=record.bar_start_utc,
-                expires_after_bars=self._config.expiry_bars,
-                vwap_anchor=record.session_vwap_proxy,
-                rsi_min=self._config.rsi_long_min,
-                rsi_max=self._config.rsi_short_max,
+        # Orphan-prevention invariant: never replace an active setup without closing it first.
+        if (
+            prior_active is not None
+            and next_active is not None
+            and next_active.signal_id != prior_active.signal_id
+            and not any(
+                e.lifecycle_state in ("invalidated", "expired")
+                and e.supersedes_signal_id == prior_active.signal_id
+                for e in staged_events
+            )
+        ):
+            raise SignalInputError(
+                f"Invariant violation: active setup {prior_active.signal_id} cannot be replaced "
+                "without an explicit closing lifecycle event."
             )
 
-        # Atomic reference-only commit.
+        staged_events.append(primary)
         next_events = self._events + tuple(staged_events)
         self._instrument_key = record.instrument_key
         self._last_bar_start_utc = record.bar_start_utc

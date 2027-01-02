@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from types import MappingProxyType
 from typing import Literal, TypeVar
+from zoneinfo import ZoneInfo
 
 from fuzzy_journey.signals.config import (
     FIREWALL_POLICY_VERSION,
@@ -23,6 +24,10 @@ SignalLifecycleState = Literal["forming", "confirmed", "invalidated", "expired"]
 CalendarCoverageStatus = Literal["VERIFIED", "PARTIAL", "UNKNOWN"]
 DataTruthGateStatus = Literal["PASS", "PARTIAL", "BLOCKED"]
 ConfidenceCalibrationStatus = Literal["NOT_CALIBRATED", "INDEPENDENTLY_CALIBRATED"]
+
+REQUIRED_SIGNAL_INTERVAL = "5m"
+REQUIRED_BAR_DURATION = timedelta(minutes=5)
+IST_TIMEZONE = ZoneInfo("Asia/Kolkata")
 
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _T = TypeVar("_T")
@@ -241,6 +246,74 @@ class SignalExplanation:
         }
 
 
+def validate_five_minute_bar_contract(
+    *,
+    interval: object,
+    bar_start_utc: object,
+    bar_end_utc: object,
+    available_at_utc: object | None = None,
+    exchange_local_date: object | None = None,
+    exchange_local_time: object | None = None,
+) -> tuple[datetime, datetime]:
+    """Enforce the strict 5-minute bar interval, duration, UTC grid, and IST consistency."""
+    if interval != REQUIRED_SIGNAL_INTERVAL:
+        raise SignalInputError(
+            f"Phase 4 signals require interval={REQUIRED_SIGNAL_INTERVAL!r} (got {interval!r})."
+        )
+    try:
+        start_dt = parse_utc_iso_strict(bar_start_utc, "bar_start_utc")
+        end_dt = parse_utc_iso_strict(bar_end_utc, "bar_end_utc")
+    except ValueError as exc:
+        raise SignalInputError(str(exc)) from exc
+    if end_dt - start_dt != REQUIRED_BAR_DURATION:
+        raise SignalInputError(
+            f"Strict 5m bar contract requires bar_end_utc - bar_start_utc == 300s "
+            f"(got {(end_dt - start_dt).total_seconds()}s)."
+        )
+    if start_dt.second != 0 or start_dt.microsecond != 0 or start_dt.minute % 5 != 0:
+        raise SignalInputError(
+            f"bar_start_utc must align to an exact 5-minute boundary (got {bar_start_utc!r})."
+        )
+    if available_at_utc is not None:
+        try:
+            avail_dt = parse_utc_iso_strict(available_at_utc, "available_at_utc")
+        except ValueError as exc:
+            raise SignalInputError(str(exc)) from exc
+        if avail_dt != end_dt:
+            raise SignalInputError(
+                f"available_at_utc ({available_at_utc!r}) must equal bar_end_utc ({bar_end_utc!r})."
+            )
+    if exchange_local_date is not None or exchange_local_time is not None:
+        ist_dt = start_dt.astimezone(IST_TIMEZONE)
+        expected_date = ist_dt.strftime("%Y-%m-%d")
+        expected_time = ist_dt.strftime("%H:%M:%S")
+        if exchange_local_date is not None and exchange_local_date != expected_date:
+            raise SignalInputError(
+                f"exchange_local_date ({exchange_local_date!r}) does not match "
+                f"IST date of bar_start_utc ({expected_date!r})."
+            )
+        if exchange_local_time is not None and exchange_local_time != expected_time:
+            raise SignalInputError(
+                f"exchange_local_time ({exchange_local_time!r}) does not match "
+                f"IST time of bar_start_utc ({expected_time!r})."
+            )
+    return start_dt, end_dt
+
+
+def compute_signal_id(identity_payload: Mapping[str, object]) -> str:
+    """Compute SHA-256 over the complete canonical immutable event payload (excluding signal_id)."""
+    if "signal_id" in identity_payload:
+        raise ValueError("identity_payload must not contain 'signal_id'.")
+    encoded = json.dumps(
+        dict(identity_payload),
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=True,
+        allow_nan=False,
+    ).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
 @dataclass(frozen=True)
 class SignalRecord:
     """Immutable Phase 4 signal evaluation event."""
@@ -279,6 +352,7 @@ class SignalRecord:
     explanation: SignalExplanation
     input_dataset_fingerprint: str | None = None
     supersedes_signal_id: str | None = None
+    active_setup_signal_id: str | None = None
 
     def __post_init__(self) -> None:
         _require_sha256(self.signal_id, "signal_id")
@@ -287,6 +361,16 @@ class SignalRecord:
             _require_sha256(self.input_dataset_fingerprint, "input_dataset_fingerprint")
         if self.supersedes_signal_id is not None:
             _require_sha256(self.supersedes_signal_id, "supersedes_signal_id")
+        if self.active_setup_signal_id is not None:
+            _require_sha256(self.active_setup_signal_id, "active_setup_signal_id")
+        if self.supersedes_signal_id is not None and self.active_setup_signal_id is not None:
+            raise ValueError(
+                "A lifecycle closing event cannot simultaneously reference active_setup_signal_id."
+            )
+        if self.lifecycle_state in ("invalidated", "expired") and self.supersedes_signal_id is None:
+            raise ValueError(
+                f"{self.lifecycle_state!r} lifecycle event requires supersedes_signal_id."
+            )
         if self.action not in ("BUY SETUP", "SELL SETUP", "WAIT", "NO TRADE"):
             raise ValueError(f"Invalid signal action {self.action!r}.")
         if self.lifecycle_state not in ("forming", "confirmed", "invalidated", "expired"):
@@ -297,8 +381,17 @@ class SignalRecord:
             raise ValueError("signal_engine_version must match controlled constant.")
         if self.firewall_policy_version != FIREWALL_POLICY_VERSION:
             raise ValueError("firewall_policy_version must match controlled constant.")
-        if self.signal_timestamp_utc != self.bar_end_utc:
+        _, end_dt = validate_five_minute_bar_contract(
+            interval=self.interval,
+            bar_start_utc=self.bar_start_utc,
+            bar_end_utc=self.bar_end_utc,
+            exchange_local_date=self.exchange_local_date,
+            exchange_local_time=self.exchange_local_time,
+        )
+        sig_dt = parse_utc_iso_strict(self.signal_timestamp_utc, "signal_timestamp_utc")
+        if sig_dt != end_dt:
             raise ValueError("signal_timestamp_utc must equal bar_end_utc.")
+        parse_utc_iso_strict(self.data_watermark_utc, "data_watermark_utc")
         if self.lifecycle_state == "forming" and self.action in ("BUY SETUP", "SELL SETUP"):
             raise ValueError("Unclosed 'forming' bar cannot emit BUY SETUP or SELL SETUP.")
         if self.lifecycle_state == "forming" and self.is_closed_bar_immutable:
@@ -328,6 +421,18 @@ class SignalRecord:
             "input_features",
             _freeze_mapping(self.input_features, "input_features"),
         )
+        expected_id = compute_signal_id(self.canonical_identity_payload())
+        if self.signal_id != expected_id:
+            raise ValueError(
+                f"signal_id mismatch: expected {expected_id} from canonical payload, "
+                f"got {self.signal_id}."
+            )
+
+    def canonical_identity_payload(self) -> dict[str, object]:
+        """Return every immutable event attribute except ``signal_id`` for content addressing."""
+        payload = self.to_dict()
+        payload.pop("signal_id", None)
+        return payload
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -365,14 +470,139 @@ class SignalRecord:
             "explanation": self.explanation.to_dict(),
             "input_dataset_fingerprint": self.input_dataset_fingerprint,
             "supersedes_signal_id": self.supersedes_signal_id,
+            "active_setup_signal_id": self.active_setup_signal_id,
         }
+
+
+def build_signal_record(
+    *,
+    exchange: str,
+    segment: str,
+    instrument_key: str,
+    trading_symbol: str | None,
+    interval: str,
+    bar_start_utc: str,
+    bar_end_utc: str,
+    signal_timestamp_utc: str,
+    data_watermark_utc: str,
+    exchange_local_date: str,
+    exchange_local_time: str,
+    action: SignalAction,
+    lifecycle_state: SignalLifecycleState,
+    informational_only: bool,
+    long_only_cash_mode: bool,
+    is_closed_bar_immutable: bool,
+    rule_id: str,
+    rule_version: str,
+    rule_approval_status: str,
+    signal_schema_version: str,
+    signal_engine_version: str,
+    firewall_policy_version: str,
+    config_hash: str,
+    firewall_passed: bool,
+    reason_codes: tuple[str, ...],
+    input_features: Mapping[str, object],
+    invalidation_conditions: tuple[InvalidationCondition, ...],
+    expires_after_bars: int | None,
+    expires_after_bar_start_utc: str | None,
+    confidence: ConfidenceAssessment,
+    explanation: SignalExplanation,
+    input_dataset_fingerprint: str | None = None,
+    supersedes_signal_id: str | None = None,
+    active_setup_signal_id: str | None = None,
+) -> SignalRecord:
+    """Construct a content-addressed ``SignalRecord`` whose ``signal_id`` hashes all fields."""
+    frozen_features = _freeze_mapping(input_features, "input_features")
+    copied_reasons = _copy_tuple(reason_codes, str, "reason_codes")
+    copied_invs = _copy_tuple(
+        invalidation_conditions, InvalidationCondition, "invalidation_conditions"
+    )
+    identity_payload: dict[str, object] = {
+        "exchange": exchange,
+        "segment": segment,
+        "instrument_key": instrument_key,
+        "trading_symbol": trading_symbol,
+        "interval": interval,
+        "bar_start_utc": bar_start_utc,
+        "bar_end_utc": bar_end_utc,
+        "signal_timestamp_utc": signal_timestamp_utc,
+        "data_watermark_utc": data_watermark_utc,
+        "exchange_local_date": exchange_local_date,
+        "exchange_local_time": exchange_local_time,
+        "action": action,
+        "lifecycle_state": lifecycle_state,
+        "informational_only": informational_only,
+        "long_only_cash_mode": long_only_cash_mode,
+        "is_closed_bar_immutable": is_closed_bar_immutable,
+        "rule_id": rule_id,
+        "rule_version": rule_version,
+        "rule_approval_status": rule_approval_status,
+        "signal_schema_version": signal_schema_version,
+        "signal_engine_version": signal_engine_version,
+        "firewall_policy_version": firewall_policy_version,
+        "config_hash": config_hash,
+        "firewall_passed": firewall_passed,
+        "reason_codes": list(copied_reasons),
+        "input_features": _unfreeze_value(frozen_features),
+        "invalidation_conditions": [c.to_dict() for c in copied_invs],
+        "expires_after_bars": expires_after_bars,
+        "expires_after_bar_start_utc": expires_after_bar_start_utc,
+        "confidence": confidence.to_dict(),
+        "explanation": explanation.to_dict(),
+        "input_dataset_fingerprint": input_dataset_fingerprint,
+        "supersedes_signal_id": supersedes_signal_id,
+        "active_setup_signal_id": active_setup_signal_id,
+    }
+    return SignalRecord(
+        signal_id=compute_signal_id(identity_payload),
+        exchange=exchange,
+        segment=segment,
+        instrument_key=instrument_key,
+        trading_symbol=trading_symbol,
+        interval=interval,
+        bar_start_utc=bar_start_utc,
+        bar_end_utc=bar_end_utc,
+        signal_timestamp_utc=signal_timestamp_utc,
+        data_watermark_utc=data_watermark_utc,
+        exchange_local_date=exchange_local_date,
+        exchange_local_time=exchange_local_time,
+        action=action,
+        lifecycle_state=lifecycle_state,
+        informational_only=informational_only,
+        long_only_cash_mode=long_only_cash_mode,
+        is_closed_bar_immutable=is_closed_bar_immutable,
+        rule_id=rule_id,
+        rule_version=rule_version,
+        rule_approval_status=rule_approval_status,
+        signal_schema_version=signal_schema_version,
+        signal_engine_version=signal_engine_version,
+        firewall_policy_version=firewall_policy_version,
+        config_hash=config_hash,
+        firewall_passed=firewall_passed,
+        reason_codes=copied_reasons,
+        input_features=frozen_features,
+        invalidation_conditions=copied_invs,
+        expires_after_bars=expires_after_bars,
+        expires_after_bar_start_utc=expires_after_bar_start_utc,
+        confidence=confidence,
+        explanation=explanation,
+        input_dataset_fingerprint=input_dataset_fingerprint,
+        supersedes_signal_id=supersedes_signal_id,
+        active_setup_signal_id=active_setup_signal_id,
+    )
 
 
 def compute_replay_digest(events: Sequence[SignalRecord]) -> str:
     """Compute a deterministic SHA-256 replay digest over canonical signal events."""
     hasher = hashlib.sha256(b"fuzzy-journey:signal-replay-v1\n")
     for event in events:
-        line = json.dumps(event.to_dict(), sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+        line = json.dumps(
+            event.to_dict(),
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=True,
+            allow_nan=False,
+        )
         hasher.update(line.encode("utf-8"))
         hasher.update(b"\n")
     return hasher.hexdigest()

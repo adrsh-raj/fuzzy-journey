@@ -13,8 +13,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Literal
 
-SIGNAL_SCHEMA_VERSION = "1.0"
-SIGNAL_ENGINE_VERSION = "1.0"
+SIGNAL_SCHEMA_VERSION = "1.1"
+SIGNAL_ENGINE_VERSION = "1.1"
 SIGNAL_CONFIG_HASH_VERSION = "1.0"
 FIREWALL_POLICY_VERSION = "1.0"
 

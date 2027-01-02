@@ -14,7 +14,11 @@ from datetime import date
 from fuzzy_journey.data.validation.schedules import CAS_INITIAL_EFFECTIVE_DATE
 from fuzzy_journey.features.models import FeatureRecord
 from fuzzy_journey.signals.config import SignalRuleConfig
-from fuzzy_journey.signals.models import DataQualityContext, parse_utc_iso_strict
+from fuzzy_journey.signals.models import (
+    DataQualityContext,
+    parse_utc_iso_strict,
+    validate_five_minute_bar_contract,
+)
 
 _CORRUPT_QUALITY_FLAGS = frozenset(
     {
@@ -58,6 +62,14 @@ def evaluate_data_quality_firewall(
     config: SignalRuleConfig,
 ) -> FirewallResult:
     """Evaluate all mandatory fail-closed data-quality gates for one feature bar."""
+    validate_five_minute_bar_contract(
+        interval=record.interval,
+        bar_start_utc=record.bar_start_utc,
+        bar_end_utc=record.bar_end_utc,
+        available_at_utc=record.available_at_utc,
+        exchange_local_date=record.exchange_local_date,
+        exchange_local_time=record.exchange_local_time,
+    )
     codes: set[str] = set()
     staleness: float | None = None
 

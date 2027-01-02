@@ -41,6 +41,7 @@ PACKAGE_MODULES = (
     "fuzzy_journey.signals.models",
     "fuzzy_journey.signals.firewall",
     "fuzzy_journey.signals.engine",
+    "fuzzy_journey.signals.store",
     "fuzzy_journey.backtest",
     "fuzzy_journey.evaluation",
     "fuzzy_journey.human_review",
