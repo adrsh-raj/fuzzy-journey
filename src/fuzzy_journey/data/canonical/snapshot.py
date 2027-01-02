@@ -288,9 +288,7 @@ def build_dataset_snapshot(
     )
     material_revision_count = len(revisions) - metadata_only_revision_count
     if material_revision_count:
-        blocking_reasons.append(
-            f"OBSERVATION_REVISIONS_REQUIRE_REVIEW({material_revision_count})"
-        )
+        blocking_reasons.append(f"OBSERVATION_REVISIONS_REQUIRE_REVIEW({material_revision_count})")
     if any(
         ch.status in {"FAILED_RETRYABLE", "FAILED_PERMANENT", "PENDING"} for ch in backfill_chunks
     ):
