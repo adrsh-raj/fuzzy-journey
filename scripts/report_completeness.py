@@ -73,9 +73,7 @@ def _load_lifecycle_json(path: Path, *, instrument_key: str) -> InstrumentLifecy
             isinstance(value, str) and value.strip()
             for value in (change_type, previous_value, new_value, change_source)
         ):
-            raise ValueError(
-                f"Lifecycle identity_changes[{index}] requires non-empty text fields."
-            )
+            raise ValueError(f"Lifecycle identity_changes[{index}] requires non-empty text fields.")
         changes.append(
             InstrumentIdentityChange(
                 effective_date=effective_date,
