@@ -287,6 +287,16 @@ def fetch_and_persist_sample_history(
     )
     if not isinstance(historical_cas_eligibility_confirmed, bool):
         raise ValueError("historical_cas_eligibility_confirmed must be an actual bool.")
+    if not isinstance(result.retrieved_at_utc, str) or not result.retrieved_at_utc.strip():
+        raise ValueError("Provider retrieved_at_utc watermark must be a non-empty ISO string.")
+    try:
+        parsed_watermark = datetime.fromisoformat(
+            result.retrieved_at_utc.strip().replace("Z", "+00:00")
+        )
+    except ValueError as exc:
+        raise ValueError("Provider retrieved_at_utc watermark is invalid ISO 8601.") from exc
+    if parsed_watermark.tzinfo is None or parsed_watermark.utcoffset() is None:
+        raise ValueError("Provider retrieved_at_utc watermark must include a timezone offset.")
     for candle_index, candle in enumerate(result.candles):
         timestamp = candle.timestamp
         if timestamp.tzinfo is None or timestamp.utcoffset() is None:

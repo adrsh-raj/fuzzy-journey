@@ -185,6 +185,13 @@ def _extract_safe_error_summary(response: httpx.Response, secret: SecretValue | 
     return redact_secrets(summary, [secret])
 
 
+def _require_utc_iso_timestamp(value: datetime, *, context: str) -> str:
+    """Require timezone-aware timestamp before UTC normalization (never assume local TZ)."""
+    if value.tzinfo is None or value.utcoffset() is None:
+        raise ProviderContractError(f"{context} clock returned a naive datetime without timezone.")
+    return value.astimezone(UTC).isoformat()
+
+
 def _parse_retry_after(header_value: str | None, *, now_utc: datetime) -> float | None:
     """Parse RFC 9110 ``Retry-After`` as delta-seconds or HTTP-date without capping.
 
@@ -300,12 +307,10 @@ def parse_historical_response(raw_body: bytes) -> tuple[tuple[CandleRecord, ...]
         volume_value = _require_int(row[5], field_name="volume", row_index=index)
         if volume_value < 0:
             raise ProviderContractError(f"Candle row {index} volume must be non-negative.")
-        if (
-            high_price < max(open_price, close_price)
-            or low_price > min(open_price, close_price)
-            or high_price < low_price
-        ):
-            raise ProviderContractError(f"Candle row {index} contains inconsistent OHLC values.")
+        # Row-level OHLC inequality violations (e.g., real vendor corruption such as
+        # HDFCBANK 2024-06-25T09:15:00+05:30 low > open) are deferred to Phase 1
+        # validate_candles() and Phase 2 normalizer.py quarantine so raw vendor bytes
+        # remain archived verbatim and valid sibling bars in the month are preserved.
 
         raw_timestamps.append(raw_ts.strip())
         candles.append(
@@ -431,9 +436,14 @@ class UpstoxProvider:
                         context=context,
                         truncate=status != 200,
                     )
+                    decoded_headers = streamed.headers.copy()
+                    decoded_headers.pop("content-encoding", None)
+                    decoded_headers.pop("content-length", None)
+                    # iter_bytes() already decodes HTTP Content-Encoding (e.g. gzip),
+                    # so forwarding Content-Encoding causes httpx.Response to decode twice.
                     response = httpx.Response(
                         status_code=status,
-                        headers=streamed.headers,
+                        headers=decoded_headers,
                         content=response_content,
                         request=streamed.request,
                     )
@@ -497,7 +507,9 @@ class UpstoxProvider:
             context="Upstox instrument master fetch",
             max_response_bytes=self._max_instrument_response_bytes,
         )
-        downloaded_at = self._now().astimezone(UTC).isoformat()
+        downloaded_at = _require_utc_iso_timestamp(
+            self._now(), context="Upstox instrument master fetch"
+        )
         raw_body = response.content
         instruments, total_raw = parse_instrument_master(
             raw_body,
@@ -567,7 +579,9 @@ class UpstoxProvider:
             context="Upstox V3 historical candle fetch",
             max_response_bytes=self._max_historical_response_bytes,
         )
-        retrieved_at = self._now().astimezone(UTC).isoformat()
+        retrieved_at = _require_utc_iso_timestamp(
+            self._now(), context="Upstox V3 historical candle fetch"
+        )
         raw_body = response.content
         candles, raw_timestamps = parse_historical_response(raw_body)
         return HistoricalFetchResult(

@@ -108,10 +108,21 @@ class SameSlotRelativeVolumeIndicator:
         }
         return copied
 
-    def update(
-        self, session_date: str, session_time: str, volume: int
-    ) -> tuple[float | None, float | None]:
-        """Return the prior-session median and current-to-median ratio."""
+    def update_with_diagnostics(
+        self,
+        session_date: str,
+        session_time: str,
+        volume: int,
+        *,
+        slot_identity: str | None = None,
+    ) -> tuple[float | None, float | None, int, str, str]:
+        """Return ``(median, relative, sample_count, slot_identity, diagnostic)``.
+
+        Diagnostic values:
+        - ``"OK"``: valid prior median > 0 and relative ratio computed.
+        - ``"INSUFFICIENT_HISTORY"``: fewer than ``min_sessions`` prior sessions.
+        - ``"ZERO_MEDIAN_BASELINE"``: enough prior sessions, but median volume is 0.
+        """
         if not isinstance(session_date, str) or len(session_date) != 10:
             raise ValueError("session_date must be an ISO YYYY-MM-DD string.")
         if not isinstance(session_time, str) or len(session_time) < 5:
@@ -119,20 +130,43 @@ class SameSlotRelativeVolumeIndicator:
         if isinstance(volume, bool) or not isinstance(volume, int) or volume < 0:
             raise ValueError("volume must be a non-negative integer.")
 
-        slot = session_time[:5]
+        slot = slot_identity if (slot_identity and slot_identity.strip()) else session_time[:5]
         history = self._history.setdefault(slot, deque(maxlen=self._lookback_sessions))
         prior_volumes = [
             prior_volume for prior_date, prior_volume in history if prior_date < session_date
         ][-self._lookback_sessions :]
+        sample_count = len(prior_volumes)
         baseline: float | None = None
         relative: float | None = None
-        if len(prior_volumes) >= self._min_sessions:
+        if sample_count < self._min_sessions:
+            diagnostic = "INSUFFICIENT_HISTORY"
+        else:
             baseline = float(median(prior_volumes))
             if baseline > 0.0:
                 relative = volume / baseline
                 if not math.isfinite(relative):
                     raise OverflowError("same-slot relative volume became non-finite.")
+                diagnostic = "OK"
+            else:
+                diagnostic = "ZERO_MEDIAN_BASELINE"
 
         if not any(prior_date == session_date for prior_date, _ in history):
             history.append((session_date, volume))
+        return baseline, relative, sample_count, slot, diagnostic
+
+    def update(
+        self,
+        session_date: str,
+        session_time: str,
+        volume: int,
+        *,
+        slot_identity: str | None = None,
+    ) -> tuple[float | None, float | None]:
+        """Return the prior-session median and current-to-median ratio."""
+        baseline, relative, _, _, _ = self.update_with_diagnostics(
+            session_date,
+            session_time,
+            volume,
+            slot_identity=slot_identity,
+        )
         return baseline, relative

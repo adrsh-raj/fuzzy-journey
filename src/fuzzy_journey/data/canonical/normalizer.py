@@ -16,6 +16,9 @@ from fuzzy_journey.data.canonical.models import (
     CANONICAL_SCHEMA_VERSION,
     DEFAULT_NORMALIZATION_VERSION,
     DEFAULT_OUTLIER_MAX_BAR_RANGE_PCT,
+    MANIFEST_DIGEST_VERSION,
+    MANIFEST_TRUST_TAMPER_EVIDENT,
+    MANIFEST_TRUST_UNSIGNED_LEGACY,
     CanonicalCandle,
     NormalizationBatch,
     QuarantineRecord,
@@ -25,8 +28,10 @@ from fuzzy_journey.data.canonical.models import (
 )
 from fuzzy_journey.data.instruments.master import (
     InstrumentResolutionError,
+    resolve_instrument_by_key,
     validate_nse_eq_instrument_key_format,
 )
+from fuzzy_journey.data.models import InstrumentRecord
 from fuzzy_journey.data.validation.candles import (
     DEFAULT_EXCHANGE_TIMEZONE,
     ExchangeCalendar,
@@ -84,11 +89,57 @@ def _relative_label(path: Path, *, root: Path) -> str:
         return path.name
 
 
+_MANIFEST_SELF_HASH_KEYS = frozenset({"manifest_semantic_sha256", "manifest_sha256"})
+_SUPPORTED_MANIFEST_SCHEMA_VERSIONS = frozenset({"1.0"})
+
+
+def compute_manifest_semantic_digest(payload: Mapping[str, object]) -> str:
+    """Compute canonical SHA-256 over all semantic manifest fields (excluding self-hashes).
+
+    Canonical serialization: UTF-8 JSON with sorted keys, compact separators
+    ``(',', ':')``, ASCII escaping, and ``allow_nan=False``. Excludes self-hash
+    fields so the digest is stable and unambiguous.
+    """
+    normalized: dict[str, object] = {}
+    for key, value in payload.items():
+        if key in _MANIFEST_SELF_HASH_KEYS:
+            continue
+        normalized[key] = value
+    encoded = json.dumps(
+        normalized,
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=True,
+        allow_nan=False,
+    ).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def _parse_strict_utc_watermark(raw_value: object, *, label: str) -> str:
+    """Parse an explicit timezone-aware timestamp and normalize to UTC ISO 8601.
+
+    Never assumes local machine timezone for naive inputs (F6 fail-closed invariant).
+    """
+    if not isinstance(raw_value, str) or not raw_value.strip():
+        raise RawArtifactVerificationError(f"{label} must be a non-empty ISO 8601 string.")
+    try:
+        parsed = datetime.fromisoformat(raw_value.strip().replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise RawArtifactVerificationError(f"{label} is invalid ISO 8601.") from exc
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        raise RawArtifactVerificationError(f"{label} must include a timezone offset.")
+    return parsed.astimezone(UTC).isoformat()
+
+
 def load_phase1_manifest(
     manifest_path: Path,
     *,
     data_dir: Path,
     allow_unsigned_manifest: bool = False,
+    instruments: Sequence[InstrumentRecord] | None = None,
+    expected_provider: str | None = "upstox",
+    expected_bod_master_sha256: str | None = None,
+    bod_master_raw_path: Path | None = None,
 ) -> SourceManifestRef:
     """Load and validate a Phase 1 historical manifest JSON without touching raw bytes."""
     if not manifest_path.is_file():
@@ -117,11 +168,29 @@ def load_phase1_manifest(
             raise RawArtifactVerificationError(
                 "Phase 1 manifest SHA256 sidecar mismatch; manifest metadata may have changed."
             )
+        integrity_status = MANIFEST_TRUST_TAMPER_EVIDENT
     elif not allow_unsigned_manifest:
         raise RawArtifactVerificationError(
             "Phase 1 manifest has no detached .sha256 integrity sidecar. "
             "For legacy artifacts, explicitly pass allow_unsigned_manifest=True after review."
         )
+    else:
+        integrity_status = MANIFEST_TRUST_UNSIGNED_LEGACY
+
+    if expected_bod_master_sha256 is not None:
+        if not _is_sha256_hex(expected_bod_master_sha256):
+            raise RawArtifactVerificationError(
+                "expected_bod_master_sha256 must be a 64-character hex digest."
+            )
+        if bod_master_raw_path is None or not bod_master_raw_path.is_file():
+            raise RawArtifactVerificationError(
+                "expected_bod_master_sha256 requires an existing bod_master_raw_path."
+            )
+        actual_bod_sha = hashlib.sha256(bod_master_raw_path.read_bytes()).hexdigest()
+        if not hmac.compare_digest(actual_bod_sha, expected_bod_master_sha256.lower()):
+            raise RawArtifactVerificationError(
+                "BOD instrument master SHA256 mismatch against expected_bod_master_sha256."
+            )
 
     provider = loaded.get("provider")
     api_version = loaded.get("api_version")
@@ -134,15 +203,28 @@ def load_phase1_manifest(
     raw_file_path = loaded.get("raw_file_path")
     raw_sha256 = loaded.get("sha256")
     raw_retrieved_at = loaded.get("retrieved_at_utc")
+    raw_schema_version = loaded.get("schema_version")
     adj_status = loaded.get("corporate_action_adjustment_status") or "unconfirmed"
     provenance = loaded.get("provenance") or ""
 
     if not isinstance(provider, str) or not provider.strip():
         raise RawArtifactVerificationError("Manifest missing non-empty 'provider'.")
+    clean_provider = provider.strip()
+    if expected_provider is not None and clean_provider != expected_provider:
+        raise RawArtifactVerificationError(
+            f"Manifest provider {clean_provider!r} does not match expected {expected_provider!r}."
+        )
     if not isinstance(api_version, str) or not api_version.strip():
         raise RawArtifactVerificationError("Manifest missing non-empty 'api_version'.")
     if not isinstance(endpoint_identifier, str) or not endpoint_identifier.strip():
         raise RawArtifactVerificationError("Manifest missing non-empty 'endpoint_identifier'.")
+    if not isinstance(raw_schema_version, str) or raw_schema_version.strip() not in (
+        _SUPPORTED_MANIFEST_SCHEMA_VERSIONS
+    ):
+        raise RawArtifactVerificationError(
+            f"Unsupported or missing manifest 'schema_version': {raw_schema_version!r}."
+        )
+    schema_version = raw_schema_version.strip()
     if not isinstance(instrument_key, str) or not instrument_key.strip():
         raise RawArtifactVerificationError(
             "Manifest missing 'instrument_key' (instrument-master manifests are not historical)."
@@ -151,6 +233,14 @@ def load_phase1_manifest(
         validated_key = validate_nse_eq_instrument_key_format(instrument_key)
     except InstrumentResolutionError as exc:
         raise RawArtifactVerificationError(f"Invalid manifest instrument_key: {exc}") from exc
+    key_isin = validated_key.split("|", 1)[1]
+    raw_isin = loaded.get("isin")
+    if raw_isin is not None and (
+        not isinstance(raw_isin, str) or raw_isin.strip().upper() != key_isin
+    ):
+        raise RawArtifactVerificationError(
+            f"Manifest 'isin' ({raw_isin!r}) does not match instrument_key ISIN ({key_isin!r})."
+        )
 
     if interval != "5m":
         raise RawArtifactVerificationError("Phase 2 supports canonical '5m' manifests only.")
@@ -173,32 +263,59 @@ def load_phase1_manifest(
         raise RawArtifactVerificationError("Manifest 'raw_file_path' must be relative to data_dir.")
     if not isinstance(raw_sha256, str) or not _is_sha256_hex(raw_sha256):
         raise RawArtifactVerificationError("Manifest 'sha256' must be a 64-character hex digest.")
-    if not isinstance(raw_retrieved_at, str) or not raw_retrieved_at.strip():
-        raise RawArtifactVerificationError("Manifest missing non-empty 'retrieved_at_utc'.")
+    retrieved_at_utc = _parse_strict_utc_watermark(
+        raw_retrieved_at, label="Manifest 'retrieved_at_utc'"
+    )
+
+    adj_clean = str(adj_status).strip() or "unconfirmed"
+    # Local import avoids package-level cycle with corporate_actions.adjustments -> pipeline.
+    from fuzzy_journey.data.corporate_actions.models import (
+        AdjustmentPolicyError,
+        resolve_price_basis,
+    )
+
     try:
-        retrieved_dt = datetime.fromisoformat(raw_retrieved_at.strip().replace("Z", "+00:00"))
-    except ValueError as exc:
+        resolve_price_basis(adj_clean)
+    except AdjustmentPolicyError as exc:
         raise RawArtifactVerificationError(
-            "Manifest 'retrieved_at_utc' is invalid ISO 8601."
+            f"Invalid manifest 'corporate_action_adjustment_status': {exc}"
         ) from exc
-    if retrieved_dt.tzinfo is None or retrieved_dt.utcoffset() is None:
-        raise RawArtifactVerificationError(
-            "Manifest 'retrieved_at_utc' must include a timezone offset."
-        )
-    retrieved_at_utc = retrieved_dt.astimezone(UTC).isoformat()
 
     raw_symbol = loaded.get("symbol")
     trading_symbol = (
         raw_symbol.strip().upper() if isinstance(raw_symbol, str) and raw_symbol.strip() else None
     )
+    if instruments is not None:
+        try:
+            matched = resolve_instrument_by_key(validated_key, instruments)
+        except InstrumentResolutionError as exc:
+            raise RawArtifactVerificationError(
+                f"Manifest identity cross-check failed against instrument master: {exc}"
+            ) from exc
+        if matched.isin.upper() != key_isin:
+            raise RawArtifactVerificationError(
+                f"Instrument master ISIN mismatch for {validated_key!r}."
+            )
+        if trading_symbol is not None and matched.trading_symbol.strip().upper() != trading_symbol:
+            raise RawArtifactVerificationError(
+                f"Manifest symbol {trading_symbol!r} does not match master symbol "
+                f"{matched.trading_symbol!r} for {validated_key!r}."
+            )
+
     raw_from = loaded.get("from_date")
     raw_to = loaded.get("to_date")
     from_date = raw_from.strip() if isinstance(raw_from, str) and raw_from.strip() else None
     to_date = raw_to.strip() if isinstance(raw_to, str) and raw_to.strip() else None
-    if from_date is not None and _optional_iso_date(from_date) is None:
+    parsed_from = _optional_iso_date(from_date) if from_date is not None else None
+    parsed_to = _optional_iso_date(to_date) if to_date is not None else None
+    if from_date is not None and parsed_from is None:
         raise RawArtifactVerificationError("Manifest 'from_date' is not a valid YYYY-MM-DD date.")
-    if to_date is not None and _optional_iso_date(to_date) is None:
+    if to_date is not None and parsed_to is None:
         raise RawArtifactVerificationError("Manifest 'to_date' is not a valid YYYY-MM-DD date.")
+    if parsed_from is not None and parsed_to is not None and parsed_from > parsed_to:
+        raise RawArtifactVerificationError(
+            f"Manifest 'from_date' ({from_date}) exceeds 'to_date' ({to_date})."
+        )
 
     raw_cas = loaded.get("cas_eligible_at_retrieval")
     raw_cas_status = loaded.get("cas_eligible_status")
@@ -225,8 +342,42 @@ def load_phase1_manifest(
     if cas_as_of is not None and _optional_iso_date(cas_as_of) is None:
         raise RawArtifactVerificationError("Manifest 'cas_eligible_as_of_date' is invalid.")
 
+    semantic_payload: dict[str, object] = {
+        "api_version": api_version.strip(),
+        "cas_eligible_as_of_date": cas_as_of,
+        "cas_eligible_at_retrieval": cas_eligible,
+        "cas_eligible_status": cas_status,
+        "corporate_action_adjustment_status": adj_clean,
+        "endpoint_identifier": endpoint_identifier.strip(),
+        "exchange_timezone": exchange_tz,
+        "from_date": from_date,
+        "historical_cas_eligibility_status": loaded.get("historical_cas_eligibility_status"),
+        "instrument_key": validated_key,
+        "interval": interval,
+        "isin": key_isin,
+        "manifest_digest_version": MANIFEST_DIGEST_VERSION,
+        "provenance": str(provenance).strip(),
+        "provider": clean_provider,
+        "raw_file_path": raw_file_path.strip(),
+        "record_count": record_count,
+        "retrieved_at_utc": retrieved_at_utc,
+        "schema_version": schema_version,
+        "session_classification_version": loaded.get("session_classification_version"),
+        "session_schedule_ids": list(loaded.get("session_schedule_ids") or ())
+        if isinstance(loaded.get("session_schedule_ids"), (list, tuple))
+        else None,
+        "session_schedule_sources": list(loaded.get("session_schedule_sources") or ())
+        if isinstance(loaded.get("session_schedule_sources"), (list, tuple))
+        else None,
+        "sha256": raw_sha256.lower(),
+        "source_commit_sha": loaded.get("source_commit_sha"),
+        "symbol": trading_symbol,
+        "to_date": to_date,
+    }
+    semantic_sha256 = compute_manifest_semantic_digest(semantic_payload)
+
     return SourceManifestRef(
-        provider=provider.strip(),
+        provider=clean_provider,
         api_version=api_version.strip(),
         endpoint_identifier=endpoint_identifier.strip(),
         instrument_key=validated_key,
@@ -234,17 +385,22 @@ def load_phase1_manifest(
         interval=interval,
         from_date=from_date,
         to_date=to_date,
-        exchange_timezone=exchange_tz.strip(),
+        exchange_timezone=exchange_tz,
         record_count=record_count,
         raw_file_path=raw_file_path.strip(),
         manifest_file_path=_relative_label(manifest_path, root=data_dir),
         raw_sha256=raw_sha256.lower(),
-        corporate_action_adjustment_status=str(adj_status).strip() or "unconfirmed",
+        corporate_action_adjustment_status=adj_clean,
         cas_eligible_at_retrieval=cas_eligible,
         cas_eligible_status=cas_status,
         cas_eligible_as_of_date=cas_as_of,
         provenance=str(provenance).strip(),
         retrieved_at_utc=retrieved_at_utc,
+        isin=key_isin,
+        schema_version=schema_version,
+        manifest_semantic_sha256=semantic_sha256,
+        manifest_digest_version=MANIFEST_DIGEST_VERSION,
+        integrity_status=integrity_status,
     )
 
 
@@ -350,9 +506,10 @@ def normalize_raw_artifact(
         raise CanonicalPipelineError("source.cas_eligible_at_retrieval must be bool or None.")
     norm_ver = normalization_version.strip()
     ingest_ts = ingested_at_utc if ingested_at_utc is not None else datetime.now(UTC).isoformat()
-    retrieved_dt = datetime.fromisoformat(
-        source.retrieved_at_utc.replace("Z", "+00:00")
-    ).astimezone(UTC)
+    retrieved_norm = _parse_strict_utc_watermark(
+        source.retrieved_at_utc, label="SourceManifestRef 'retrieved_at_utc'"
+    )
+    retrieved_dt = datetime.fromisoformat(retrieved_norm)
     if source.exchange_timezone != DEFAULT_EXCHANGE_TIMEZONE:
         raise RawArtifactVerificationError(
             f"SourceManifestRef 'exchange_timezone' must be '{DEFAULT_EXCHANGE_TIMEZONE}' "

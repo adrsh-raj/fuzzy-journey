@@ -585,10 +585,23 @@ class FeatureEngine:
             validated.volume,
         )
         volume_sma, relative_volume = work_volume.update(validated.volume)
-        volume_same_slot_median, relative_volume_same_slot = work_same_slot_volume.update(
+        slot_regime = (
+            "special_override" if schedule.cas_applicability == "special_override" else "regular"
+        )
+        same_slot_key = (
+            f"{validated.session_class}:{slot_regime}:{validated.exchange_local_time[:5]}"
+        )
+        (
+            volume_same_slot_median,
+            relative_volume_same_slot,
+            same_slot_sample_count,
+            same_slot_identity,
+            same_slot_diagnostic,
+        ) = work_same_slot_volume.update_with_diagnostics(
             validated.exchange_local_date,
             validated.exchange_local_time,
             validated.volume,
+            slot_identity=same_slot_key,
         )
         pct_returns, log_returns = work_returns.update(validated.close)
         realized_volatility = work_realized_vol.update(validated.close)
@@ -608,6 +621,7 @@ class FeatureEngine:
             self._prev_local_date is not None
             and (self._prev_local_date != validated.exchange_local_date)
             and self._last_close is not None
+            and not opening_gap
         ):
             overnight_gap_return = validated.open / self._last_close - 1.0
             if not math.isfinite(overnight_gap_return):
@@ -707,6 +721,9 @@ class FeatureEngine:
             pct_returns=pct_returns,
             log_returns=log_returns,
             price_basis=next_price_basis,
+            same_slot_identity=same_slot_identity,
+            same_slot_sample_count=same_slot_sample_count,
+            same_slot_diagnostic=same_slot_diagnostic,
         )
 
         # Stage next tracking containers completely before commit (R5).

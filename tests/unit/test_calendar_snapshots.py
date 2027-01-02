@@ -401,3 +401,51 @@ def test_regular_day_resolution_uses_effective_schedule_window_metadata() -> Non
     assert len(resolved.continuous_slots_ist) == 12
     assert resolved.continuous_slots_ist[0].time() == time(10, 0)
     assert resolved.continuous_slots_ist[-1].time() == time(10, 55)
+
+
+@pytest.mark.unit
+def test_phase35_2022_to_2026_v2_snapshots_load_and_stay_fail_closed() -> None:
+    for name in (
+        "nse_eq_calendar_2022_v1_partial.json",
+        "nse_eq_calendar_2023_v1_partial.json",
+        "nse_eq_calendar_2024_v1_partial.json",
+        "nse_eq_calendar_2025_v1_partial.json",
+        "nse_eq_calendar_2026_v2.json",
+    ):
+        snap = load_calendar_snapshot(REPO_ROOT / "configs" / "calendars" / name)
+        assert snap.calendar_complete is False
+
+    cal_2022 = load_calendar_snapshot(
+        REPO_ROOT / "configs" / "calendars" / "nse_eq_calendar_2022_v1_partial.json"
+    )
+    m22 = cal_2022.resolve_day(date(2022, 10, 24))
+    assert m22.day_type == CalendarDayType.MUHURAT_SESSION.value
+    assert len(m22.continuous_slots_ist) == 12
+    assert m22.continuous_slots_ist[0].time() == time(18, 15)
+    assert m22.continuous_slots_ist[-1].time() == time(19, 10)
+
+    cal_2024 = load_calendar_snapshot(
+        REPO_ROOT / "configs" / "calendars" / "nse_eq_calendar_2024_v1_partial.json"
+    )
+    assert cal_2024.resolve_day(date(2024, 5, 20)).is_trading_day is False
+    assert len(cal_2024.resolve_day(date(2024, 11, 1)).continuous_slots_ist) == 12
+
+    cal_2025 = load_calendar_snapshot(
+        REPO_ROOT / "configs" / "calendars" / "nse_eq_calendar_2025_v1_partial.json"
+    )
+    assert cal_2025.resolve_day(date(2025, 2, 1)).is_trading_day is True
+    assert len(cal_2025.resolve_day(date(2025, 2, 1)).continuous_slots_ist) == 75
+    assert cal_2025.resolve_day(date(2025, 10, 21)).continuous_slots_ist[0].time() == time(13, 45)
+
+    cal_2026_v2 = load_calendar_snapshot(
+        REPO_ROOT / "configs" / "calendars" / "nse_eq_calendar_2026_v2.json"
+    )
+    assert cal_2026_v2.supersedes_version == "nse_cm_2026_v1"
+    dec07 = cal_2026_v2.resolve_day(
+        date(2026, 12, 7),
+        cas_eligible=True,
+        cas_eligible_as_of_date=date(2026, 12, 7),
+    )
+    assert dec07.is_verified is True
+    assert len(dec07.continuous_slots_ist) == 75
+    assert len(dec07.closing_auction_slots_ist) == 2

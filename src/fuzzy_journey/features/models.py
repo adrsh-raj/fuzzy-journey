@@ -294,6 +294,10 @@ class FeatureRecord:
     log_returns: Mapping[int, float | None] = field(default_factory=lambda: MappingProxyType({}))
     # Explicit resolved price-basis label (Feature Schema v1.4).
     price_basis: str = "UNCONFIRMED"
+    # Same-slot relative volume provenance & diagnostic (Feature Schema v1.5, F9).
+    same_slot_identity: str | None = None
+    same_slot_sample_count: int = 0
+    same_slot_diagnostic: str | None = None
 
     def __post_init__(self) -> None:
         for field_name in (
@@ -396,6 +400,14 @@ class FeatureRecord:
         _require_non_negative_int(
             self.vwap_session_missing_slots_so_far, "vwap_session_missing_slots_so_far"
         )
+        _require_non_negative_int(self.same_slot_sample_count, "same_slot_sample_count")
+        if self.same_slot_diagnostic not in (
+            None,
+            "OK",
+            "INSUFFICIENT_HISTORY",
+            "ZERO_MEDIAN_BASELINE",
+        ):
+            raise ValueError(f"Invalid same_slot_diagnostic: {self.same_slot_diagnostic!r}.")
         object.__setattr__(
             self,
             "ema_by_period",
@@ -483,6 +495,9 @@ class FeatureRecord:
             "input_quality_flags": list(self.input_quality_flags),
             "warnings": list(self.warnings),
             "price_basis": self.price_basis,
+            "same_slot_identity": self.same_slot_identity,
+            "same_slot_sample_count": self.same_slot_sample_count,
+            "same_slot_diagnostic": self.same_slot_diagnostic,
         }
 
 
