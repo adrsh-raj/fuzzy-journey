@@ -977,7 +977,9 @@ class TradingCalendarSnapshot:
             schedule=schedule,
             eligibility_status=eligibility_status,
             continuous_slots_ist=_enumerate_slots(trading_date, cont_start, cont_end, tz),
-            closing_auction_slots_ist=_enumerate_slots(trading_date, cas_start, cas_end, tz),
+            closing_auction_slots_ist=_enumerate_slots(
+                trading_date, window_cas_start, window_cas_end, tz
+            ),
             source_refs=window.source_refs,
         )
 
