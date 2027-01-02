@@ -134,6 +134,7 @@ class SessionCompletenessRow:
     primary_reason_codes: tuple[str, ...]
     missing_timestamps_ist: tuple[str, ...]
     session_status: str
+    unassessed_cas_observation_count: int = 0
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -219,7 +220,9 @@ class CompletenessReport:
             "expected_bar_count": self.expected_bar_count,
             "observed_valid_bar_count": self.observed_valid_bar_count,
             "expected_closing_auction_bar_count": self.expected_closing_auction_bar_count,
-            "observed_valid_closing_auction_bar_count": self.observed_valid_closing_auction_bar_count,
+            "observed_valid_closing_auction_bar_count": (
+                self.observed_valid_closing_auction_bar_count
+            ),
             "missing_closing_auction_bar_count": self.missing_closing_auction_bar_count,
             "unexpected_observation_count": self.unexpected_observation_count,
             "missing_expected_bar_count": self.missing_expected_bar_count,
@@ -571,6 +574,10 @@ def evaluate_completeness(
                     expected_closing_auction_bars=0,
                     observed_valid_closing_auction_bars=cas_obs_count,
                     missing_closing_auction_bars=0,
+                    unassessed_cas_observation_count=(
+                        cas_obs_count
+                        + len(unclassified_extended_by_date.get(day, set()))
+                    ),
                     unexpected_observation_count=0,
                     zero_volume_valid_bars=zv,
                     missing_expected_bars=0,
@@ -609,7 +616,9 @@ def evaluate_completeness(
             if closed_observations:
                 total_unexpected_observations += closed_observations
                 day_reasons.append(MissingBarReason.UNEXPECTED_CANONICAL_BAR.value)
-                reason_counts[MissingBarReason.UNEXPECTED_CANONICAL_BAR.value] += closed_observations
+                reason_counts[MissingBarReason.UNEXPECTED_CANONICAL_BAR.value] += (
+                    closed_observations
+                )
                 blocking_reasons.append(
                     f"CANONICAL_OBSERVATIONS_ON_CLOSED_DATE:{day.isoformat()}:{closed_observations}"
                 )
